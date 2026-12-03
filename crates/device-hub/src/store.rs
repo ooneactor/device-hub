@@ -923,13 +923,12 @@ impl Hub {
                     }
                     HubEvent::Info(id, info) => {
                         // ドライバが掴んだ休眠/バッテリーの変化をセッションと一覧へ。
-                        let mut woke = false;
                         // EID 検出などで機種 (name/model) が確定・変更された → caps も変わる
                         // ので Job::Open で info+caps を取り直す。
                         let mut renamed = false;
                         if let Some(s) = self.sessions.get_mut(&id) {
-                            // 休眠→覚醒の遷移: 寝ている間に読まれた空の状態を読み直す。
-                            woke = s.info.asleep && !info.asleep;
+                            // 休眠→覚醒の遷移: 寝ている間に読まれた空の状態と caps を取り直す。
+                            let woke = s.info.asleep && !info.asleep;
                             renamed = s.info.model != info.model || s.info.name != info.name;
                             s.info.asleep = info.asleep;
                             if info.battery.is_some() {
