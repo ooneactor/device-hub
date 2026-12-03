@@ -671,6 +671,7 @@ fn encode_button(a: &ButtonAction) -> HubResult<(u8, Vec<u8>)> {
         PollingCycle => (13, vec![3]),
         ProfileCycle => (8, vec![3]),
         ScrollModeToggle => return Err(HubError::Unsupported("scroll-mode toggle")),
+        Default | Gamepad(_) => return Err(HubError::Unsupported("gamepad action")),
         // デバイス側の未解釈割当はそのまま往復で書き戻せる。
         Unsupported { ty, params } => (*ty, params.clone()),
     })
@@ -888,6 +889,7 @@ impl DeviceDriver for LamzuDriver {
                 macros: vec![],
                 adaptive,
             }),
+            gamepad: None,
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,

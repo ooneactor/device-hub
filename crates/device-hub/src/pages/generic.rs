@@ -10,6 +10,10 @@ use std::rc::Rc;
 /// section の表示順と見出し。
 pub const SECTIONS: &[(&str, &str, &str)] = &[
     (section::PERFORMANCE, "パフォーマンス", "gauge"),
+    (section::STICKS, "スティック", "gamepad-2"),
+    (section::TRIGGERS, "トリガー", "gamepad-2"),
+    (section::VIBRATION, "振動", "activity"),
+    (section::GAMEPAD, "方向パッド", "gamepad-2"),
     (section::SENSOR, "センサー", "radar"),
     (section::CLICK, "クリック / ホイール", "mouse-pointer-click"),
     (section::MAGNETIC, "磁気スイッチ", "magnet"),
@@ -336,23 +340,38 @@ impl Shell {
         let (title, confirm, danger) = (a.label.clone(), a.confirm.clone(), a.danger);
         let run = Rc::new(
             move |this: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
-                let file = match &a.file {
-                    Some(exts) => {
-                        let exts: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-                        let dlg = rfd::FileDialog::new().add_filter("file", &exts);
-                        let picked = if a.save {
-                            dlg.set_file_name("device-hub-config.json").save_file()
+                if let Some(exts) = a.file.clone() {
+                    let id = id.clone();
+                    let aid = a.id.clone();
+                    let label = a.label.clone();
+                    let save = a.save;
+                    // Run the native Win32/OS file dialog off the GPUI UI thread so its
+                    // modal message loop cannot re-enter GPUI's WndProc while App is borrowed.
+                    cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+                        let exts_ref: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+                        let dlg = rfd::AsyncFileDialog::new().add_filter("file", &exts_ref);
+                        let picked = if save {
+                            dlg.set_file_name("device-hub-config.json").save_file().await
                         } else {
-                            dlg.pick_file()
+                            dlg.pick_file().await
                         };
-                        match picked {
-                            Some(f) => Some(f),
-                            None => return,
-                        }
-                    }
-                    None => None,
-                };
-                this.hub.run_action(&id, &a.id, &a.label, file);
+                        let Some(handle) = picked else {
+                            return;
+                        };
+                        let path = handle.path().to_path_buf();
+                        let _ = this.update(cx, |this, cx| {
+                            if this.cur().and_then(|s| s.running.as_ref()).is_some() {
+                                this.toast("別の操作を実行中です", true, cx);
+                                return;
+                            }
+                            this.hub.run_action(&id, &aid, &label, Some(path));
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                this.hub.run_action(&id, &a.id, &a.label, None);
                 cx.notify();
             },
         );

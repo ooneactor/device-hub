@@ -1167,6 +1167,11 @@ fn worker(
                         id: id.clone(),
                         battery: b,
                     }),
+                    Some(Err(devhub_core::backend::HubError::Disconnected)) => {
+                        backend.invalidate(&id);
+                        driver = None;
+                        true
+                    }
                     _ => true,
                 },
                 Job::PollRate => {
@@ -1294,7 +1299,7 @@ pub fn apply_local(s: &mut DeviceState, change: &Change) {
             }
         }
         Change::Button { slot, action } => {
-            if let Some(b) = s.mouse.as_mut().and_then(|m| m.buttons.get_mut(slot)) {
+            if let Some(b) = s.buttons_mut().and_then(|buttons| buttons.get_mut(slot)) {
                 *b = action;
             }
         }
@@ -1411,6 +1416,13 @@ pub fn diff_changes(caps: &Capabilities, cur: &DeviceState, target: &DeviceState
                     slot: i,
                     def: d.clone(),
                 });
+            }
+        }
+    }
+    if let (Some(t), Some(c), Some(gc)) = (&target.gamepad, &cur.gamepad, &caps.gamepad) {
+        for (slot, action) in t.buttons.iter().enumerate().take(gc.buttons.len()) {
+            if c.buttons.get(slot) != Some(action) && gc.supports_action(action) {
+                out.push(Change::Button { slot, action: action.clone() });
             }
         }
     }
@@ -1572,6 +1584,13 @@ pub fn state_compatible(caps: &Capabilities, st: &DeviceState) -> Result<Option<
     if st.mouse.is_some() && caps.mouse.is_none() {
         return Err("マウス向けの設定ファイルです".into());
     }
+    if let Some(state) = &st.gamepad {
+        match &caps.gamepad {
+            Some(gamepad) if state.buttons.len() == gamepad.buttons.len() => {}
+            Some(_) => return Err("ゲームパッドのボタン数が合いません".into()),
+            None => return Err("ゲームパッド向けの設定ファイルです".into()),
+        }
+    }
     if let Some(bands) = &st.peq {
         match &caps.peq {
             Some(pc) if bands.len() == pc.bands as usize => {}
@@ -1596,6 +1615,9 @@ pub fn state_compatible(caps: &Capabilities, st: &DeviceState) -> Result<Option<
         for layer in k.keymap.iter().take(kc.layers.len()) {
             ignored += layer.len().saturating_sub(kc.layout.len());
         }
+    }
+    if let (Some(state), Some(gamepad)) = (&st.gamepad, &caps.gamepad) {
+        ignored += state.buttons.iter().filter(|action| !gamepad.supports_action(action)).count();
     }
     if ignored > 0 {
         Ok(Some(format!("{ignored} 件の未対応設定は無視されます")))

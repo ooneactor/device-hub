@@ -56,6 +56,8 @@ pub fn commit_dpi_text(this: &mut Shell, v: &str, y_axis: bool, cx: &mut Context
 pub fn action_label(a: &ButtonAction, macros: &[Option<MacroDef>]) -> String {
     match a {
         ButtonAction::Disabled => "無効".into(),
+        ButtonAction::Default => "既定の入力".into(),
+        ButtonAction::Gamepad(target) => target.label().into(),
         ButtonAction::Mouse(m) => keys::mouse_fn_name(*m).into(),
         ButtonAction::Dpi(DpiFn::Cycle) => "DPI 循環".into(),
         ButtonAction::Dpi(DpiFn::Up) => "DPI +".into(),
@@ -604,6 +606,31 @@ impl Shell {
     // ================================================================== ボタン
 
     pub fn page_buttons(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((caps, state)) = self.cur().and_then(|s| {
+            Some((s.caps.as_ref()?.gamepad.as_ref()?, s.state.as_ref()?.gamepad.as_ref()?))
+        }) {
+            let mut list = ui::body();
+            for (slot, button) in caps.buttons.iter().enumerate() {
+                let Some(draft) = state.buttons.get(slot).cloned() else {
+                    continue;
+                };
+                let control = ui::button(
+                    format!("pad-button-{slot}"),
+                    &action_label(&draft, &[]),
+                    Some("chevron-right"),
+                    Btn::Ghost,
+                    cx,
+                    move |this, _, cx| {
+                        this.modal = Some(Modal::Button { slot, draft: draft.clone(), capture: false });
+                        cx.notify();
+                    },
+                );
+                list = list.child(ui::row(&button.name, None, control));
+            }
+            return ui::card_titled("ボタン割り当て", "gamepad-2", None)
+                .child(list)
+                .into_any_element();
+        }
         let p = theme::pal();
         let Some((mc, ms)) = mouse_parts(self) else {
             return div().into_any_element();

@@ -294,6 +294,7 @@ pub fn caps(model: &LamzuModel, transport: Transport, sensor: u8) -> Capabilitie
                 presets: adaptive_presets(),
             }),
         }),
+        gamepad: None,
         keyboard: None,
         lighting: vec![],
         battery: true,

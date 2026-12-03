@@ -213,3 +213,16 @@ caps は機種表から自動で組み立てる作りにしておく (BACKEND_BR
    - ATK / VXE 系の configurator (メーカーのサイトから辿る) を開き、§2 で解析する。
    - mouse.fit の「デバイスに接続できませんか？」(LinkJump) の先も確認する。
 3. 既存プロトコルと同じなら registry に足すだけ。違えば §4.3。
+
+## ゲームパッドと Windows GIP の実装例
+
+GameSir G7 Pro（通常版）の設定は、Windows の GIP プロバイダーで送受信します。
+機器の識別は USB の製品記述子と PID を使い、共用 PID の場合は製品名まで照合します。
+HID の製品一覧に設定用インターフェースがない機種もあります。
+
+- ボタンは GamepadCaps と GamepadState で公開し、DPI を宣言せずに割り当て画面を表示します。
+- スティック、トリガー、振動などの設定は SettingSpec で公開します。
+- デバイス固有の送受信は devhub-hid、レジスター表とバイト列の検証は devhub-core に置きます。
+- 実機で読み出したバンクから個人情報を除いたフィクスチャを用意し、未変更領域と読み戻しエラーをテストします。
+
+[G7 Pro の接続手順と診断](GAMESIR_G7PRO_GUIDE.md)

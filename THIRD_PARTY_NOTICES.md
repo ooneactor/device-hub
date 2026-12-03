@@ -37,3 +37,12 @@ public documentation, [libratbag](https://github.com/libratbag/libratbag)
 (MIT license), and [Solaar](https://github.com/pwr-Solaar/Solaar) (GPL-2.0
 documentation reference). No third-party source code was copied into the
 Rust implementation.
+
+The GameSir G7 Pro register map and packet framing were cross-checked
+against [questionablesyntax/g7ctl](https://github.com/questionablesyntax/g7ctl)
+(Apache-2.0 protocol documentation), the Deadband G7 Pro protocol research in
+[broroeror/gamesir-linux-tools](https://github.com/broroeror/gamesir-linux-tools)
+(MIT), and decoded hardware captures. The Rust implementation uses those
+wire-format facts and contains no third-party source code. Its test fixtures
+are register dumps from a real GameSir G7 Pro running firmware 2.4.4 and
+contain no personal data.

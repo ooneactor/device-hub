@@ -215,8 +215,7 @@ impl Shell {
                 let name = self
                     .cur()
                     .and_then(|s| s.caps.as_ref())
-                    .and_then(|c| c.mouse.as_ref())
-                    .and_then(|m| m.buttons.get(*slot))
+                    .and_then(|c| c.button_slots().get(*slot))
                     .map(|b| b.name.clone())
                     .unwrap_or_default();
                 (
@@ -559,23 +558,35 @@ impl Shell {
             return div().into_any_element();
         };
         let (draft, capture) = (draft.clone(), *capture);
-        let Some(mc) = self
-            .cur()
-            .and_then(|s| s.caps.as_ref())
-            .and_then(|c| c.mouse.clone())
-        else {
+        let Some(caps) = self.cur().and_then(|s| s.caps.clone()) else {
             return div().into_any_element();
         };
+        let mc = caps.mouse.as_ref();
+        let pad = caps.gamepad.as_ref();
+        let gamepad_targets = pad.map_or(&[][..], |p| &p.gamepad_targets);
+        let mouse_targets = pad.map_or(MOUSE_FNS, |p| &p.mouse_targets);
+        let key_targets: Vec<u16> = pad.map_or_else(
+            || keys::HID_KEYS.iter().map(|k| k.0).collect(),
+            |p| p.key_targets.clone(),
+        );
         let macros: Vec<Option<MacroDef>> = self
             .cur()
             .and_then(|s| s.state.as_ref())
             .and_then(|s| s.mouse.as_ref())
             .map(|m| m.macros.clone())
             .unwrap_or_default();
-        let kinds: Vec<ButtonActionKind> = mc.button_kinds.clone();
+        let kinds = if let Some(pad) = pad {
+            &pad.button_kinds
+        } else if let Some(mouse) = mc {
+            &mouse.button_kinds
+        } else {
+            return div().into_any_element();
+        };
         let cur_kind = draft.kind();
         let kind_label = |k: ButtonActionKind| match k {
             ButtonActionKind::Disabled => "無効",
+            ButtonActionKind::Default => "既定",
+            ButtonActionKind::Gamepad => "ゲームパッド",
             ButtonActionKind::Mouse => "マウス",
             ButtonActionKind::Dpi => "DPI",
             ButtonActionKind::Fire => "連射",
@@ -588,8 +599,16 @@ impl Shell {
         };
         // 種類のチップ。
         let mut kinds_row = div().flex().flex_wrap().gap(px(6.));
-        for k in kinds.iter().copied() {
+        for &k in kinds {
             let on = k == cur_kind;
+            let initial = match k {
+                ButtonActionKind::Gamepad => gamepad_targets.first().copied().map(ButtonAction::Gamepad),
+                ButtonActionKind::Mouse => mouse_targets.first().copied().map(ButtonAction::Mouse),
+                ButtonActionKind::Key if pad.is_some() => key_targets.first().map(|&usage| {
+                    ButtonAction::Key(KeyStroke { mods: 0, usage })
+                }),
+                _ => None,
+            }.unwrap_or_else(|| default_action(k));
             kinds_row = kinds_row.child(
                 div()
                     .id(SharedString::from(format!("bk-{k:?}")))
@@ -614,10 +633,9 @@ impl Shell {
                     })
                     .child(kind_label(k))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let nd = default_action(k);
                         if let Some(Modal::Button { draft, capture, .. }) = this.modal.as_mut() {
                             if draft.kind() != k {
-                                *draft = nd.clone();
+                                *draft = initial.clone();
                             }
                             *capture = false;
                         }
@@ -661,9 +679,20 @@ impl Shell {
         };
 
         let detail: AnyElement = match &draft {
+            ButtonAction::Default => ui::sub("ボタンを工場出荷時の入力に戻します。").into_any_element(),
+            ButtonAction::Gamepad(target) => {
+                let mut grid = div().grid().grid_cols(4).gap(px(6.));
+                for &f in gamepad_targets {
+                    grid = grid.child(
+                        grid_btn(format!("gf-{f:?}"), f.label(), *target == f)
+                            .on_click(cx.listener(set(ButtonAction::Gamepad(f)))),
+                    );
+                }
+                grid.into_any_element()
+            }
             ButtonAction::Mouse(m) => {
                 let mut g = div().grid().grid_cols(4).gap(px(6.));
-                for f in MOUSE_FNS {
+                for f in mouse_targets {
                     g = g.child(
                         grid_btn(format!("mf-{f:?}"), keys::mouse_fn_name(*f), *m == *f)
                             .on_click(cx.listener(set(ButtonAction::Mouse(*f)))),
@@ -703,6 +732,9 @@ impl Shell {
                             .on_click(cx.listener(set(ButtonAction::Dpi(a)))),
                     );
                 }
+                let Some(mc) = mc else {
+                    return div().into_any_element();
+                };
                 let (min, max, step) = (mc.dpi_min as f32, mc.dpi_max as f32, mc.dpi_step as f32);
                 div()
                     .flex()
@@ -843,9 +875,9 @@ impl Shell {
                             })),
                     );
                 }
-                let items: Vec<crate::app::PopItem> = keys::HID_KEYS
+                let items: Vec<crate::app::PopItem> = key_targets
                     .iter()
-                    .map(|k| crate::app::PopItem::new(k.1, k.0 == s.usage))
+                    .map(|&u| crate::app::PopItem::new(keys::hid_name(u), u == s.usage))
                     .collect();
                 div()
                     .flex()
@@ -886,7 +918,7 @@ impl Shell {
                                 cx.notify();
                             })),
                     )
-                    .child(ui::row_first("修飾キー", None, mods_row))
+                    .when(pad.is_none(), |d| d.child(ui::row_first("修飾キー", None, mods_row)))
                     .child(ui::row(
                         "一覧から選ぶ",
                         None,
@@ -897,7 +929,7 @@ impl Shell {
                             180.,
                             cx,
                             move |this, i, _, cx| {
-                                let u = keys::HID_KEYS[i].0;
+                                let u = key_targets[i];
                                 if let Some(Modal::Button {
                                     draft: ButtonAction::Key(k),
                                     ..
@@ -1083,6 +1115,8 @@ impl Shell {
 fn default_action(k: ButtonActionKind) -> ButtonAction {
     match k {
         ButtonActionKind::Disabled => ButtonAction::Disabled,
+        ButtonActionKind::Default => ButtonAction::Default,
+        ButtonActionKind::Gamepad => ButtonAction::Gamepad(GamepadFn::A),
         ButtonActionKind::Mouse => ButtonAction::Mouse(MouseFn::Left),
         ButtonActionKind::Dpi => ButtonAction::Dpi(DpiFn::Cycle),
         ButtonActionKind::Fire => ButtonAction::Fire {

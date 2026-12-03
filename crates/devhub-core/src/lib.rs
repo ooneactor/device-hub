@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod demo;
+pub mod gamesir;
 pub mod keys;
 pub mod lamzu;
 pub mod logitech;

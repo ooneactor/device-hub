@@ -623,6 +623,7 @@ fn encode_gw(action: &ButtonAction) -> HubResult<(u8, Vec<u8>)> {
         PollingCycle => (13, vec![3]),
         ProfileCycle => (8, vec![3]),
         ScrollModeToggle => return Err(HubError::Unsupported("scroll-mode toggle (GW)")),
+        Default | Gamepad(_) => return Err(HubError::Unsupported("gamepad action")),
         Unsupported { .. } => return Err(HubError::Unsupported("raw action")),
     })
 }
@@ -740,6 +741,7 @@ fn encode_jm(slot: usize, action: &ButtonAction) -> HubResult<(u8, Vec<u8>)> {
         PollingCycle => (7, vec![0]),
         ProfileCycle => (8, vec![3]),
         ScrollModeToggle => return Err(HubError::Unsupported("scroll-mode toggle (JM)")),
+        Default | Gamepad(_) => return Err(HubError::Unsupported("gamepad action")),
         Unsupported { .. } => return Err(HubError::Unsupported("raw action")),
     })
 }
@@ -1152,6 +1154,7 @@ fn build_caps(info: &DeviceInfo, m: &MfModel) -> Capabilities {
                 mouse_events: true,
             }),
         }),
+        gamepad: None,
         keyboard: None,
         lighting: vec![],
         battery: wireless,
@@ -1362,6 +1365,7 @@ impl DeviceDriver for MousefitDriver {
                 macros,
                 adaptive: None,
             }),
+            gamepad: None,
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,

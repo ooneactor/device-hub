@@ -15,12 +15,16 @@ Copy-Item -LiteralPath (Join-Path $root 'target/release/device-hub.exe') -Destin
 Copy-Item -LiteralPath (Join-Path $root 'target/release/devhub_obs.dll') -Destination $bin
 Copy-Item -Path (Join-Path $root 'crates/devhub-obs/data/locale/*.ini') -Destination $locale
 
-$logiprobe = Join-Path $root 'target/release/examples/logiprobe.exe'
-if (Test-Path -LiteralPath $logiprobe) {
-    Copy-Item -LiteralPath $logiprobe -Destination $OutputDirectory
+foreach ($name in 'logiprobe.exe', 'gamesirprobe.exe') {
+    $probe = Join-Path $root "target/release/examples/$name"
+    if (Test-Path -LiteralPath $probe) {
+        Copy-Item -LiteralPath $probe -Destination $OutputDirectory
+    }
 }
 Copy-Item -LiteralPath (Join-Path $root 'scripts/enable-resident.ps1') -Destination $OutputDirectory
-Copy-Item -LiteralPath (Join-Path $root 'docs/LOGITECH_G502X_GUIDE.md') -Destination $OutputDirectory
+foreach ($name in 'LOGITECH_G502X_GUIDE.md', 'GAMESIR_G7PRO_GUIDE.md') {
+    Copy-Item -LiteralPath (Join-Path $root "docs/$name") -Destination $OutputDirectory
+}
 
 foreach ($destination in $OutputDirectory, $plugin) {
     Copy-Item -LiteralPath (Join-Path $root 'docs/QUICKSTART_JA.md') -Destination $destination

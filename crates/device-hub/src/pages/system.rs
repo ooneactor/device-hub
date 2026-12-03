@@ -57,6 +57,7 @@ impl Shell {
                         DriverKind::Atk => "ATK HUB 互換".into(),
                         DriverKind::Lamzu => "LAMZU Aurora 互換".into(),
                         DriverKind::Logitech => "Logicool / Logitech HID++ 2.0 (G HUB 互換)".into(),
+                        DriverKind::Gamesir => "GameSir GIP".into(),
                         DriverKind::Unsupported => "未対応".into(),
                     },
                 ))
@@ -225,23 +226,30 @@ impl Shell {
                             let Some(st) = this.cur().and_then(|s| s.state.clone()) else {
                                 return;
                             };
-                            let file = rfd::FileDialog::new()
-                                .set_file_name(format!("{}.devhub.json", name.replace(' ', "_")))
-                                .add_filter("Device Hub", &["json"])
-                                .save_file();
-                            if let Some(f) = file {
-                                match serde_json::to_string_pretty(&st)
-                                    .map(|s| std::fs::write(&f, s))
-                                {
-                                    Ok(Ok(())) => this.toast(
+                            let file_name = format!("{}.devhub.json", name.replace(' ', "_"));
+                            cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+                                let Some(handle) = rfd::AsyncFileDialog::new()
+                                    .set_file_name(&file_name)
+                                    .add_filter("Device Hub", &["json"])
+                                    .save_file()
+                                    .await
+                                else {
+                                    return;
+                                };
+                                let f = handle.path().to_path_buf();
+                                let res = serde_json::to_string_pretty(&st)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|s| std::fs::write(&f, s).map_err(|e| e.to_string()));
+                                let _ = this.update(cx, |this, cx| match res {
+                                    Ok(()) => this.toast(
                                         format!("保存しました: {}", f.display()),
                                         false,
                                         cx,
                                     ),
-                                    Ok(Err(e)) => this.toast(format!("保存に失敗: {e}"), true, cx),
                                     Err(e) => this.toast(format!("保存に失敗: {e}"), true, cx),
-                                }
-                            }
+                                });
+                            })
+                            .detach();
                         },
                     ),
                 ))
@@ -254,90 +262,95 @@ impl Shell {
                         Some("upload"),
                         Btn::Glass,
                         cx,
-                        |this, _, cx| {
-                            let Some(f) = rfd::FileDialog::new()
-                                .add_filter("Device Hub", &["json"])
-                                .pick_file()
-                            else {
-                                return;
-                            };
-                            let parsed = std::fs::read_to_string(&f)
-                                .map_err(|e| e.to_string())
-                                .and_then(|s| {
-                                    serde_json::from_str::<DeviceState>(&s)
-                                        .map_err(|e| e.to_string())
-                                });
-                            match parsed {
-                                Ok(mut st) => {
-                                    // 別機種・非対応のファイルはここで弾く。
-                                    let compat = this
-                                        .device_id()
-                                        .and_then(|id| this.hub.session(&id))
-                                        .and_then(|s| {
-                                            s.caps.clone().zip(s.state.clone())
-                                        });
-                                    let Some((caps, cur)) = compat else {
-                                        this.toast(
-                                            "デバイスの設定を読み込めていません",
-                                            true,
-                                            cx,
-                                        );
-                                        return;
-                                    };
-                                    match crate::store::state_compatible(&caps, &st) {
-                                        Err(e) => {
+                        |_, _, cx| {
+                            cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+                                let Some(handle) = rfd::AsyncFileDialog::new()
+                                    .add_filter("Device Hub", &["json"])
+                                    .pick_file()
+                                    .await
+                                else {
+                                    return;
+                                };
+                                let f = handle.path().to_path_buf();
+                                let parsed = std::fs::read_to_string(&f)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|s| {
+                                        serde_json::from_str::<DeviceState>(&s)
+                                            .map_err(|e| e.to_string())
+                                    });
+                                let _ = this.update(cx, |this, cx| match parsed {
+                                    Ok(mut st) => {
+                                        // 別機種・非対応のファイルはここで弾く。
+                                        let compat = this
+                                            .device_id()
+                                            .and_then(|id| this.hub.session(&id))
+                                            .and_then(|s| {
+                                                s.caps.clone().zip(s.state.clone())
+                                            });
+                                        let Some((caps, cur)) = compat else {
                                             this.toast(
-                                                format!("読み込めません: {e}"),
+                                                "デバイスの設定を読み込めていません",
                                                 true,
                                                 cx,
                                             );
-                                        }
-                                        Ok(warn) => {
-                                            // ファイルは現在選択中の構成へだけ反映する。
-                                            st.profile.active = cur.profile.active;
-                                            let body = match &warn {
-                                                Some(w) => format!(
-                                                    "現在の構成をファイルの内容で上書きします ({w})。"
-                                                ),
-                                                None => "現在の構成をファイルの内容で上書きします。"
-                                                    .to_string(),
-                                            };
-                                            this.confirm(
-                                                "設定を読み込む",
-                                                &body,
-                                                "書き込む",
-                                                true,
-                                                Rc::new(move |this, _, cx| {
-                                                    match this.apply_state(&st, true, cx) {
-                                                        crate::app::RestoreOutcome::Applied(
-                                                            n,
-                                                        ) => this.toast(
-                                                            format!("{n} 項目を書き込みました"),
-                                                            false,
-                                                            cx,
-                                                        ),
-                                                        crate::app::RestoreOutcome::Switching => {
-                                                            this.toast(
-                                                                "構成を切り替えて適用します…",
+                                            return;
+                                        };
+                                        match crate::store::state_compatible(&caps, &st) {
+                                            Err(e) => {
+                                                this.toast(
+                                                    format!("読み込めません: {e}"),
+                                                    true,
+                                                    cx,
+                                                );
+                                            }
+                                            Ok(warn) => {
+                                                // ファイルは現在選択中の構成へだけ反映する。
+                                                st.profile.active = cur.profile.active;
+                                                let body = match &warn {
+                                                    Some(w) => format!(
+                                                        "現在の構成をファイルの内容で上書きします ({w})。"
+                                                    ),
+                                                    None => "現在の構成をファイルの内容で上書きします。"
+                                                        .to_string(),
+                                                };
+                                                this.confirm(
+                                                    "設定を読み込む",
+                                                    &body,
+                                                    "書き込む",
+                                                    true,
+                                                    Rc::new(move |this, _, cx| {
+                                                        match this.apply_state(&st, true, cx) {
+                                                            crate::app::RestoreOutcome::Applied(
+                                                                n,
+                                                            ) => this.toast(
+                                                                format!("{n} 項目を書き込みました"),
                                                                 false,
                                                                 cx,
-                                                            )
-                                                        }
-                                                        crate::app::RestoreOutcome::Nothing => this
-                                                            .toast(
-                                                                "適用できませんでした",
-                                                                true,
-                                                                cx,
                                                             ),
-                                                    }
-                                                }),
-                                                cx,
-                                            );
+                                                            crate::app::RestoreOutcome::Switching => {
+                                                                this.toast(
+                                                                    "構成を切り替えて適用します…",
+                                                                    false,
+                                                                    cx,
+                                                                )
+                                                            }
+                                                            crate::app::RestoreOutcome::Nothing => this
+                                                                .toast(
+                                                                    "適用できませんでした",
+                                                                    true,
+                                                                    cx,
+                                                                ),
+                                                        }
+                                                    }),
+                                                    cx,
+                                                );
+                                            }
                                         }
                                     }
-                                }
-                                Err(e) => this.toast(format!("読み込めません: {e}"), true, cx),
-                            }
+                                    Err(e) => this.toast(format!("読み込めません: {e}"), true, cx),
+                                });
+                            })
+                            .detach();
                         },
                     ),
                 )),

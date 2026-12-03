@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex};
 /// ATK 系ドライバ。診断 example (atkread) からも使うので公開。
 #[doc(hidden)]
 pub mod atk;
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod gamesir;
 #[doc(hidden)]
 pub mod lamzu;
 /// Logicool / Logitech HID++ 2.0 ドライバ。診断 example (logiprobe) からも使う。
@@ -45,6 +48,8 @@ pub fn connect() -> HubResult<Arc<dyn HubBackend>> {
         names: Mutex::new(HashMap::new()),
         watcher: Mutex::new(None),
         detected: Arc::new(Mutex::new(HashMap::new())),
+        #[cfg(windows)]
+        gamesir: Mutex::new(HashMap::new()),
     }))
 }
 
@@ -57,16 +62,25 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Atk => true,
         DriverKind::Lamzu => true,
         DriverKind::Logitech => true,
+        DriverKind::Gamesir => cfg!(windows),
         DriverKind::Unsupported => false,
     }
 }
 
+struct CachedDriver {
+    driver: Arc<dyn DeviceDriver>,
+    #[cfg(windows)]
+    gamesir_live: Option<gamesir::GipLiveness>,
+}
+
 pub struct RealHub {
     api: Mutex<hidapi::HidApi>,
+    #[cfg(windows)]
+    gamesir: Mutex<HashMap<String, (DeviceInfo, gamesir::Endpoint)>>,
     /// `DeviceId.0` → HID path (最後の scan 時点)。
     paths: Mutex<HashMap<String, CString>>,
     /// `DeviceId.0` → ドライバ (オープン済みは使い回す)。
-    drivers: Mutex<HashMap<String, Arc<dyn DeviceDriver>>>,
+    drivers: Mutex<HashMap<String, CachedDriver>>,
     /// `DeviceId.0` → 生成ロック。同じ ID のドライバ生成を直列化する
     /// (キャッシュ確認と登録が別区間だと並行呼び出しが同じ HID を二重に開く)。
     creating: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -145,12 +159,34 @@ impl HubBackend for RealHub {
                 board_id: None,
             });
         }
+        #[cfg(windows)]
+        let (prev_gamesir, gamesir) = {
+            let mut endpoints = self.gamesir.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = std::mem::take(&mut *endpoints);
+            for (info, endpoint) in gamesir::enumerate().unwrap_or_default() {
+                out.push(info.clone());
+                endpoints.insert(info.id.0.clone(), (info, endpoint));
+            }
+            (prev, endpoints)
+        };
         // 抜かれた/差し直されたデバイスのキャッシュは死んだハンドル — パスが
         // 前回と一致するものだけ残し、他は捨てて次回 driver() で開き直す。
         self.drivers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|id, _| paths.get(id).is_some() && prev_paths.get(id) == paths.get(id));
+            .retain(|id, entry| {
+                #[cfg(windows)]
+                if let Some((info, endpoint)) = gamesir.get(id) {
+                    return info.supported
+                        && prev_gamesir.get(id).is_some_and(|(_, old)| old == endpoint)
+                        && entry
+                            .gamesir_live
+                            .as_ref()
+                            .is_none_or(gamesir::GipLiveness::is_alive);
+                }
+                let _ = entry;
+                paths.get(id).is_some() && prev_paths.get(id) == paths.get(id)
+            });
         Ok(out)
     }
 
@@ -165,7 +201,7 @@ impl HubBackend for RealHub {
             .unwrap_or_else(|p| p.into_inner())
             .get(&id.0)
         {
-            return Ok(d.clone());
+            return Ok(d.driver.clone());
         }
         // 同じ ID の生成を直列化する。別 ID の通信はこのロックを待たない。
         let guard = self
@@ -182,7 +218,11 @@ impl HubBackend for RealHub {
             .unwrap_or_else(|p| p.into_inner())
             .get(&id.0)
         {
-            return Ok(d.clone());
+            return Ok(d.driver.clone());
+        }
+        #[cfg(windows)]
+        if id.0.starts_with("gip:") {
+            return self.open_gamesir(id);
         }
         let (vid, pid) = parse_id(id).ok_or_else(|| HubError::NotFound(id.clone()))?;
         let spec = known_spec(vid, pid).ok_or_else(|| HubError::NotFound(id.clone()))?;
@@ -213,7 +253,14 @@ impl HubBackend for RealHub {
                 self.drivers
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .insert(id.0.clone(), drv.clone());
+                    .insert(
+                        id.0.clone(),
+                        CachedDriver {
+                            driver: drv.clone(),
+                            #[cfg(windows)]
+                            gamesir_live: None,
+                        },
+                    );
                 return Ok(drv);
             }
             // パスが更新された — 古い接続先で開いたハンドルは捨てて取り直す。
@@ -232,6 +279,48 @@ impl HubBackend for RealHub {
 }
 
 impl RealHub {
+    #[cfg(windows)]
+    fn open_gamesir(&self, id: &DeviceId) -> HubResult<Arc<dyn DeviceDriver>> {
+        let (info, endpoint) = self
+            .gamesir
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id.0)
+            .cloned()
+            .ok_or_else(|| HubError::NotFound(id.clone()))?;
+        let (drv, liveness): (Arc<dyn DeviceDriver>, gamesir::GipLiveness) = match &endpoint {
+            gamesir::Endpoint::Gip { instance, .. } if info.supported => {
+                let (drv, live) = gamesir::open_gip(info, instance)?;
+                (Arc::new(drv), live)
+            }
+            gamesir::Endpoint::Gip { .. } => {
+                return Err(HubError::Unsupported("GameSir USB identity is ambiguous"))
+            }
+            gamesir::Endpoint::Transition => {
+                return Err(HubError::Unsupported(registry::GAMESIR_TRANSITION_GUIDANCE))
+            }
+            gamesir::Endpoint::Native => return Err(HubError::Unsupported("GameSir native mode")),
+        };
+        let endpoints = self.gamesir.lock().unwrap_or_else(|p| p.into_inner());
+        if endpoints
+            .get(&id.0)
+            .is_none_or(|(info, current)| !info.supported || current != &endpoint)
+        {
+            return Err(HubError::Disconnected);
+        }
+        self.drivers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                id.0.clone(),
+                CachedDriver {
+                    driver: drv.clone(),
+                    gamesir_live: Some(liveness),
+                },
+            );
+        Ok(drv)
+    }
+
     /// ドライバ 1 回分の生成 (info/detected/events 解決 + registry 分岐)。
     /// 登録は呼び出し側がパス世代の再確認後に行う。
     fn make_driver(
@@ -294,7 +383,7 @@ impl RealHub {
             DriverKind::Logitech => {
                 Arc::new(logitech::open(dev, info, events, self.detected.clone())?)
             }
-            DriverKind::Unsupported => {
+            DriverKind::Gamesir | DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }
         };
