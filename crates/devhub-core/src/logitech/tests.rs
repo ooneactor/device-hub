@@ -36,7 +36,7 @@ struct MockHidppDevice {
 
 impl MockHidppDevice {
     fn g502x_lightspeed() -> Self {
-        let sector_size = 256u16;
+        let sector_size = 255u16;
         let mut dir = vec![0xFFu8; usize::from(sector_size)];
         // Put profile 0 at non-default sector 2 to verify directory address preservation (H3)!
         dir[0..4].copy_from_slice(&[0x00, 0x02, 0x01, 0x00]);
@@ -60,10 +60,10 @@ impl MockHidppDevice {
 
         Self {
             name: "G502 X LIGHTSPEED".into(),
-            fw_prefix: *b"RQM",
-            fw_major: 0x75,
-            fw_minor: 0x01,
-            fw_build: 0x0013,
+            fw_prefix: *b"MPM",
+            fw_major: 0x30,
+            fw_minor: 0x00,
+            fw_build: 0x0014,
             features: vec![
                 (FEATURE_SET, 1),
                 (DEVICE_FW_INFO, 2),
@@ -77,11 +77,11 @@ impl MockHidppDevice {
             onboard_mode: HOST,
             active_profile_sector: 0x0002,
             current_dpi_idx: 1,
-            profile_format_id: 0x05,
+            profile_format_id: 0x03,
             profile_count: 5,
-            profile_count_oob: 1,
+            profile_count_oob: 2,
             button_count: 11,
-            sector_count: 10,
+            sector_count: 16,
             sector_size,
             sectors,
             rom_sectors,
@@ -360,17 +360,17 @@ fn make_g502x_profile_sector(size: u16, name: &str) -> Vec<u8> {
         buf[3 + i * 2..5 + i * 2].copy_from_slice(&d.to_le_bytes());
     }
     let default_btns: [[u8; 4]; 11] = [
-        [0x80, 0x01, 0x00, 0x01], // Left
-        [0x80, 0x01, 0x00, 0x02], // Right
-        [0x80, 0x01, 0x00, 0x04], // Middle
-        [0x80, 0x01, 0x00, 0x08], // Back
-        [0x80, 0x01, 0x00, 0x10], // Forward
-        [0x90, 0x07, 0x00, 0x00], // DPI Shift
-        [0x90, 0x04, 0x00, 0x00], // DPI Down
-        [0x90, 0x03, 0x00, 0x00], // DPI Up
-        [0x90, 0x0A, 0x00, 0x00], // Profile Cycle
-        [0x90, 0x01, 0x00, 0x00], // Wheel Left
-        [0x90, 0x02, 0x00, 0x00], // Wheel Right
+        [0x80, 0x01, 0x00, 0x01], // [00] Left
+        [0x80, 0x01, 0x00, 0x02], // [01] Right
+        [0x80, 0x01, 0x00, 0x04], // [02] Middle
+        [0x80, 0x01, 0x00, 0x08], // [03] Back
+        [0x90, 0x07, 0x00, 0x00], // [04] DPI Shift
+        [0x80, 0x01, 0x00, 0x10], // [05] Forward
+        [0x90, 0x01, 0x00, 0x00], // [06] Wheel Left
+        [0x90, 0x02, 0x00, 0x00], // [07] Wheel Right
+        [0x90, 0x0A, 0x00, 0x00], // [08] Profile Cycle
+        [0x90, 0x03, 0x00, 0x00], // [09] DPI Up
+        [0x90, 0x04, 0x00, 0x00], // [10] DPI Down
     ];
     for (i, b) in default_btns.iter().enumerate() {
         buf[32 + i * 4..36 + i * 4].copy_from_slice(b);
@@ -541,7 +541,7 @@ fn g502x_lightspeed_auto_onboard_non_default_sector_remap_and_sleep_wake() {
     let info = core.info();
     assert_eq!(info.name, "Logicool G502 X LIGHTSPEED");
     assert_eq!(info.model, "g502x-lightspeed");
-    assert_eq!(info.firmware.as_deref(), Some("RQM 75.01.B0013"));
+    assert_eq!(info.firmware.as_deref(), Some("MPM 30.00.B0014"));
     assert_eq!(info.dongle_firmware, None); // entity 1 is bootloader, not dongle
     assert_eq!(
         info.battery,
@@ -556,15 +556,17 @@ fn g502x_lightspeed_auto_onboard_non_default_sector_remap_and_sleep_wake() {
     assert_eq!(state.profile.names[0], "FPS");
     let ms = state.mouse.as_ref().unwrap();
     assert_eq!(ms.buttons.len(), 11);
-    assert_eq!(ms.buttons[5], ButtonAction::Dpi(DpiFn::Shift(400)));
+    assert_eq!(ms.buttons[4], ButtonAction::Dpi(DpiFn::Shift(400)));
+    assert_eq!(ms.buttons[5], ButtonAction::Mouse(MouseFn::Forward));
 
-    // Remap G502 X DPI Shift (slot 5) to Ctrl+C and verify write lands on sector 2 (not 1)!
+    // Remap G502 X DPI Shift (slot 4) to Ctrl+C and verify write lands on sector 2 (not 1)
+    // with exact 255-byte sector length and valid CRC at bytes 253..255!
     let ctrl_c = ButtonAction::Key(KeyStroke {
         mods: mods::LCTRL,
         usage: 0x06,
     });
     core.apply(&Change::Button {
-        slot: 5,
+        slot: 4,
         action: ctrl_c.clone(),
     })
     .unwrap();
@@ -572,6 +574,7 @@ fn g502x_lightspeed_auto_onboard_non_default_sector_remap_and_sleep_wake() {
     let writes_after_remap = {
         let dev = mock.lock().unwrap();
         let p = dev.sectors.get(&0x0002).unwrap();
+        assert_eq!(p.len(), 255);
         assert!(verify_crc(p));
         assert_eq!(&p[96..100], &[0x80, 0x02, 0x01, 0x06]); // G-Shift intact
         assert!(!dev.sectors.contains_key(&0x0001)); // never clobbered sector 1
@@ -580,7 +583,7 @@ fn g502x_lightspeed_auto_onboard_non_default_sector_remap_and_sleep_wake() {
 
     // Re-applying identical button action skips redundant flash write (M5)!
     core.apply(&Change::Button {
-        slot: 5,
+        slot: 4,
         action: ctrl_c.clone(),
     })
     .unwrap();
@@ -591,7 +594,7 @@ fn g502x_lightspeed_auto_onboard_non_default_sector_remap_and_sleep_wake() {
     assert_eq!(mock.lock().unwrap().write_count, writes_after_remap);
 
     let after = core.read().unwrap();
-    assert_eq!(after.mouse.unwrap().buttons[5], ctrl_c);
+    assert_eq!(after.mouse.unwrap().buttons[4], ctrl_c);
 
     // Prevent removing the last Left Click button
     assert!(core
@@ -666,4 +669,87 @@ fn g_pro_wireless_voltage_battery_and_rom_fallback() {
     assert_eq!(dir[2], 1); // profile 0 written & enabled
     assert_eq!(dir[6], 0); // profile 1 unwritten & disabled
     assert!(verify_crc(dev.sectors.get(&0x0001).unwrap()));
+}
+
+#[test]
+fn g502x_lightspeed_real_255_byte_hardware_crc_and_slot_vectors() {
+    // Exact 255-byte directory sector (0x0000) captured from real G502 X LIGHTSPEED hardware.
+    let mut dir = vec![0xFFu8; 255];
+    dir[0..24].copy_from_slice(&[
+        0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00,
+        0x00, 0x00, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00,
+    ]);
+    dir[253..255].copy_from_slice(&[0xD9, 0x6A]);
+    assert!(verify_crc(&dir), "directory CRC must match hardware 0xD96A");
+
+    // Exact 255-byte profile sector (0x0001, "Standard") captured from real G502 X LIGHTSPEED.
+    let mut prof = vec![0x00u8; 255];
+    prof[0x00..0x10].copy_from_slice(&[
+        0x01, 0x01, 0x00, 0x64, 0x00, 0xE8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+        0xFF,
+    ]);
+    prof[0x10..0x20].copy_from_slice(&[
+        0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3C, 0x00, 0x2C,
+        0x01,
+    ]);
+    prof[0x20..0x30].copy_from_slice(&[
+        0x80, 0x01, 0x00, 0x01, 0x80, 0x01, 0x00, 0x02, 0x80, 0x01, 0x00, 0x04, 0x80, 0x01, 0x00,
+        0x08,
+    ]);
+    prof[0x30..0x40].copy_from_slice(&[
+        0x90, 0x07, 0x00, 0x00, 0x80, 0x01, 0x00, 0x10, 0x90, 0x01, 0x00, 0x00, 0x90, 0x02, 0x00,
+        0x00,
+    ]);
+    prof[0x40..0x50].copy_from_slice(&[
+        0x90, 0x0A, 0x00, 0x00, 0x90, 0x03, 0x00, 0x00, 0x90, 0x04, 0x00, 0x00, 0x90, 0x10, 0x00,
+        0x00,
+    ]);
+    prof[0x50..0x60].copy_from_slice(&[
+        0x90, 0x11, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF,
+    ]);
+    prof.copy_within(0x20..0x60, 0x60);
+    prof[0xA0..0xB0].copy_from_slice(&[
+        0x53, 0x00, 0x74, 0x00, 0x61, 0x00, 0x6E, 0x00, 0x64, 0x00, 0x61, 0x00, 0x72, 0x00, 0x64,
+        0x00,
+    ]);
+    prof[0xD0..0xE0].copy_from_slice(&[
+        0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00,
+        0x00,
+    ]);
+    prof[0xE0..0xF0].copy_from_slice(&[
+        0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+        0x00,
+    ]);
+    prof[0xF0..0xFF].copy_from_slice(&[
+        0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x71, 0x8B,
+    ]);
+    assert!(verify_crc(&prof), "profile CRC must match hardware 0x718B");
+    assert_eq!(codec::read_profile_name(&prof), "Standard");
+    assert_eq!(codec::read_report_rate(&prof), 1000);
+    let (stages, active) = codec::read_dpi_stages(&prof, 800);
+    assert_eq!(active, 1);
+    assert_eq!(stages[0].x, 100);
+    assert_eq!(stages[1].x, 1000);
+    assert!(!stages[2].enabled);
+    assert_eq!(
+        codec::decode_button(codec::read_button_raw(&prof, 4).unwrap(), 100),
+        ButtonAction::Dpi(DpiFn::Shift(100))
+    );
+    assert_eq!(
+        codec::decode_button(codec::read_button_raw(&prof, 5).unwrap(), 100),
+        ButtonAction::Mouse(MouseFn::Forward)
+    );
+    assert_eq!(
+        codec::decode_button(codec::read_button_raw(&prof, 6).unwrap(), 100),
+        ButtonAction::Mouse(MouseFn::ScrollLeft)
+    );
+    assert_eq!(
+        codec::decode_button(codec::read_button_raw(&prof, 9).unwrap(), 100),
+        ButtonAction::Dpi(DpiFn::Up)
+    );
+    assert_eq!(
+        codec::decode_button(codec::read_button_raw(&prof, 10).unwrap(), 100),
+        ButtonAction::Dpi(DpiFn::Down)
+    );
 }

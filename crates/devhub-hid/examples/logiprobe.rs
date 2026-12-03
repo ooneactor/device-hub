@@ -116,6 +116,23 @@ fn main() {
             }
             println!();
         }
+        match core.raw_onboard_description() {
+            Ok(raw) => {
+                let hex: Vec<String> = raw.iter().map(|b| format!("{b:02X}")).collect();
+                println!("  0x8100 Descriptor生応答: {}", hex.join(" "));
+                if raw.len() >= 11 {
+                    let sec_size = u16::from_be_bytes([raw[7], raw[8]]);
+                    println!(
+                        "  0x8100 解析: mem=0x{:02X} prof_fmt=0x{:02X} macro_fmt=0x{:02X} profiles={} (rom={}) buttons={} sectors={} sector_size={}",
+                        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], sec_size
+                    );
+                }
+            }
+            Err(e) => println!("  0x8100 Descriptor取得エラー: {e}"),
+        }
+        if let Some(err) = core.onboard_description_error() {
+            println!("  0x8100 初期化警告: {err}");
+        }
         if let Ok(onboard) = core.onboard_mode() {
             println!(
                 "  動作モード: {}",
@@ -126,26 +143,31 @@ fn main() {
                 }
             );
         }
-        if let Ok(raw_prof) = core.raw_current_profile() {
-            println!(
-                "  現在プロファイル生応答: [0x{:02X}, 0x{:02X}] (sector 0x{:04X})",
-                raw_prof[0],
-                raw_prof[1],
-                u16::from_be_bytes(raw_prof),
-            );
-        }
-        if let Ok(dir) = core.dump_sector(0x0000) {
-            let head: Vec<String> = dir.iter().take(32).map(|b| format!("{b:02X}")).collect();
-            println!("  Sector 0x0000 (dir先頭32B): {}", head.join(" "));
-        }
-        if let Ok(raw_prof) = core.raw_current_profile() {
-            let sec = u16::from_be_bytes(raw_prof);
-            if sec != 0 {
-                if let Ok(prof) = core.dump_sector(sec) {
-                    let head: Vec<String> = prof.iter().take(96).map(|b| format!("{b:02X}")).collect();
-                    println!("  Sector 0x{sec:04X} (先頭96B): {}", head.join(" "));
-                }
+        let mut active_sec = 0u16;
+        match core.raw_current_profile() {
+            Ok(raw_prof) => {
+                active_sec = u16::from_be_bytes(raw_prof);
+                println!(
+                    "  現在プロファイル生応答: [0x{:02X}, 0x{:02X}] (sector 0x{:04X})",
+                    raw_prof[0], raw_prof[1], active_sec,
+                );
             }
+            Err(e) => println!("  現在プロファイル取得エラー: {e}"),
+        }
+        match core.dump_sector(0x0000) {
+            Ok(dir) => {
+                let head: Vec<String> = dir.iter().take(32).map(|b| format!("{b:02X}")).collect();
+                println!("  Sector 0x0000 (dir先頭32B, len={}): {}", dir.len(), head.join(" "));
+            }
+            Err(e) => println!("  Sector 0x0000 読み取りエラー: {e}"),
+        }
+        let target_sec = if active_sec != 0 { active_sec } else { 0x0001 };
+        match core.dump_sector(target_sec) {
+            Ok(prof) => {
+                let head: Vec<String> = prof.iter().take(96).map(|b| format!("{b:02X}")).collect();
+                println!("  Sector 0x{target_sec:04X} (先頭96B, len={}): {}", prof.len(), head.join(" "));
+            }
+            Err(e) => println!("  Sector 0x{target_sec:04X} 読み取りエラー: {e}"),
         }
         if let Ok(batt) = core.battery() {
             println!("  バッテリー: {:?}% (charging={})", batt.percent, batt.charging);

@@ -4,7 +4,7 @@
 use super::{be16, invalid, profile_interval, Result};
 use crate::model::*;
 
-pub const MIN_PROFILE_SECTOR_SIZE: usize = 256;
+pub const MIN_PROFILE_SECTOR_SIZE: usize = 255;
 
 const OFF_REPORT_RATE: usize = 0;
 const OFF_DEFAULT_DPI: usize = 1;
@@ -70,7 +70,7 @@ pub(super) fn seal_crc(sector: &mut [u8]) {
 
 fn ensure_profile_len(sector: &[u8]) -> Result<()> {
     if sector.len() < MIN_PROFILE_SECTOR_SIZE {
-        return Err(invalid("onboard profile sector shorter than 256 bytes"));
+        return Err(invalid("onboard profile sector shorter than 255 bytes"));
     }
     Ok(())
 }

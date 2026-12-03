@@ -50,18 +50,21 @@ const ONBOARD: u8 = 1;
 const HOST: u8 = 2;
 const POLLING_RATES: [u16; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
 
+// Verified against real G502 X LIGHTSPEED 0x8100 profile sector dumps (11 buttons):
+// [0..3] L/R/M/Back, [4] DPI Shift (90 07), [5] Forward (80 01 00 10),
+// [6..7] Wheel Left/Right (90 01/02), [8] Profile Cycle (90 0A), [9..10] DPI Up/Down (90 03/04).
 const G502_BUTTONS: &[&str] = &[
     "左クリック (G1)",
     "右クリック (G2)",
     "ホイールクリック (G3)",
     "戻る (G4)",
-    "進む (G5)",
     "DPI シフト",
-    "DPI ダウン (G7)",
-    "DPI アップ (G8)",
-    "プロファイル切替 (G9)",
+    "進む (G5)",
     "ホイール左チルト",
     "ホイール右チルト",
+    "プロファイル切替 (G9)",
+    "DPI アップ (G8)",
+    "DPI ダウン (G7)",
 ];
 const PRO_BUTTONS: &[&str] = &[
     "左クリック",
@@ -410,6 +413,7 @@ struct Session<T> {
     model: &'static LogitechModel,
     features: BTreeMap<u16, u8>,
     description: Option<ProfilesDescription>,
+    description_error: Option<String>,
     memory: Option<ProfileMemory>,
     rates: Vec<u16>,
     dpi_limits: (u32, u32, u32),
@@ -446,6 +450,7 @@ impl<T: HidppTransport> LogitechCore<T> {
                 model,
                 features: BTreeMap::new(),
                 description: None,
+                description_error: None,
                 memory: None,
                 rates: POLLING_RATES[..4].to_vec(),
                 dpi_limits,
@@ -492,6 +497,24 @@ impl<T: HidppTransport> LogitechCore<T> {
             Ok(s.mode()? == ONBOARD)
         })
         .map_err(Into::into)
+    }
+
+    /// Raw reply from `0x8100 getDescription` (diagnostic helper for `logiprobe`).
+    pub fn raw_onboard_description(&self) -> HubResult<Vec<u8>> {
+        self.with_session(|s| {
+            s.ready()?;
+            s.raw_onboard_description()
+        })
+        .map_err(Into::into)
+    }
+
+    /// Parse/communication error recorded when probing `0x8100 getDescription`, if any.
+    pub fn onboard_description_error(&self) -> Option<String> {
+        self.session
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .description_error
+            .clone()
     }
 
     /// Raw 2-byte reply from `0x8100 getCurrentProfile` (diagnostic helper for `logiprobe`).

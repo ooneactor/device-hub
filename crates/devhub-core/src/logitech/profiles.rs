@@ -71,7 +71,7 @@ impl ProfilesDescription {
             return Err(protocol("unsupported Logitech onboard macro format"));
         }
         if usize::from(desc.sector_size) < MIN_PROFILE_SECTOR_SIZE {
-            return Err(protocol("Logitech onboard sector size smaller than 256 bytes"));
+            return Err(protocol("Logitech onboard sector size smaller than 255 bytes"));
         }
         Ok(desc)
     }
@@ -135,6 +135,8 @@ impl<T: HidppTransport> Session<T> {
         self.refresh_dpi_limits();
         self.refresh_report_rates();
 
+        self.description = None;
+        self.description_error = None;
         if self.features.contains_key(&ONBOARD_PROFILES) {
             match self.call(ONBOARD_PROFILES, CMD_GET_DESCRIPTION, &[], 11) {
                 Ok(reply) => match ProfilesDescription::parse(&reply) {
@@ -145,10 +147,14 @@ impl<T: HidppTransport> Session<T> {
                         }
                     }
                     // Keep unsupported onboard-memory formats non-fatal so battery/DPI still work.
-                    Err(_) => self.description = None,
+                    Err(err) => {
+                        self.description_error = Some(HubError::from(err).to_string());
+                    }
                 },
                 Err(HidppError::Offline) => return Err(HidppError::Offline),
-                Err(_) => self.description = None,
+                Err(err) => {
+                    self.description_error = Some(HubError::from(err).to_string());
+                }
             }
         }
 
@@ -340,6 +346,10 @@ impl<T: HidppTransport> Session<T> {
         Ok(())
     }
 
+    pub(super) fn raw_onboard_description(&self) -> Result<Vec<u8>> {
+        self.call(ONBOARD_PROFILES, CMD_GET_DESCRIPTION, &[], 1)
+    }
+
     pub(super) fn raw_current_profile(&self) -> Result<[u8; 2]> {
         let reply = self.call(ONBOARD_PROFILES, CMD_GET_CURRENT_PROFILE, &[], 2)?;
         Ok([reply[0], reply[1]])
@@ -411,6 +421,9 @@ impl<T: HidppTransport> Session<T> {
 
     fn read_sector(&self, sector: u16, sector_size: u16) -> Result<Vec<u8>> {
         let size = usize::from(sector_size);
+        if size < 16 {
+            return Err(invalid("sector length smaller than 16 bytes"));
+        }
         let mut out = vec![0u8; size];
         let mut offset = 0usize;
         while offset < size {
@@ -431,8 +444,8 @@ impl<T: HidppTransport> Session<T> {
 
     fn write_sector(&self, sector: u16, data: &mut [u8], with_crc: bool) -> Result<()> {
         let size = data.len();
-        if size == 0 || !size.is_multiple_of(16) {
-            return Err(invalid("sector length must be a non-zero multiple of 16"));
+        if size < 2 || size > usize::from(u16::MAX) {
+            return Err(invalid("invalid onboard sector length"));
         }
         if with_crc {
             codec::seal_crc(data);
@@ -443,8 +456,12 @@ impl<T: HidppTransport> Session<T> {
         start[4..6].copy_from_slice(&(size as u16).to_be_bytes());
         self.call_write(ONBOARD_PROFILES, CMD_MEMORY_ADDR_WRITE, &start, 0)?;
 
-        for chunk in data.chunks_exact(16) {
-            self.call_write(ONBOARD_PROFILES, CMD_MEMORY_WRITE, chunk, 0)?;
+        // Match libratbag: send ceil(sector_size / 16) 16-byte frames; firmware honors `count`
+        // from CMD_MEMORY_ADDR_WRITE (e.g. 255 bytes on G502 X LIGHTSPEED).
+        for chunk in data.chunks(16) {
+            let mut frame = [0u8; 16];
+            frame[..chunk.len()].copy_from_slice(chunk);
+            self.call_write(ONBOARD_PROFILES, CMD_MEMORY_WRITE, &frame, 0)?;
         }
         self.call_write(ONBOARD_PROFILES, CMD_MEMORY_WRITE_END, &[], 0)?;
         Ok(())
