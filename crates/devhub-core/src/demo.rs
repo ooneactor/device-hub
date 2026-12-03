@@ -43,6 +43,7 @@ impl DemoHub {
             )),
             Arc::new(DemoDriver::dac()),
             Arc::new(DemoDriver::lamzu()),
+            Arc::new(DemoDriver::logitech_g502x()),
         ];
         drivers.shrink_to_fit();
         Self {
@@ -220,6 +221,48 @@ impl DemoDriver {
                 driver: DriverKind::Lamzu,
                 battery: Some(Battery {
                     percent: Some(100),
+                    charging: false,
+                }),
+                supported: true,
+                asleep: false,
+                board_id: None,
+            },
+            state: Mutex::new(state.clone()),
+            saved: Mutex::new(Default::default()),
+            factory: state,
+            caps,
+            born: Instant::now(),
+        }
+    }
+
+    /// Logicool G502 X LIGHTSPEED (HID++ 2.0 オンボードプロファイル 11 ボタン) デモ。
+    fn logitech_g502x() -> Self {
+        let model = &crate::logitech::MODELS[0];
+        let caps = crate::logitech::build_caps(
+            model,
+            5,
+            model.buttons.len() as u8,
+            None,
+            &[125, 250, 500, 1000],
+            (model.dpi_min, model.dpi_max, model.dpi_step),
+        );
+        let state = logitech_g502x_state(&caps);
+        Self {
+            info: DeviceInfo {
+                id: DeviceId("demo:g502x-lightspeed".into()),
+                kind: DeviceKind::Mouse,
+                name: model.name.into(),
+                vendor: "Logicool".into(),
+                model: model.model.into(),
+                vid: 0x046D,
+                pid: 0xC547,
+                transport: Transport::Wireless24G,
+                firmware: Some("RQM 75.01.B0013".into()),
+                dongle_firmware: Some("UFT 12.01.B0005".into()),
+                serial: None,
+                driver: DriverKind::Logitech,
+                battery: Some(Battery {
+                    percent: Some(86),
                     charging: false,
                 }),
                 supported: true,
@@ -421,9 +464,17 @@ impl DeviceDriver for DemoDriver {
     fn run_action(&self, id: &str, file: Option<&Path>) -> HubResult<ActionOutcome> {
         std::thread::sleep(std::time::Duration::from_millis(600));
         let msg = match id {
+            "ensure_onboard" => {
+                let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                s.settings
+                    .insert("onboard_mode".into(), SettingValue::Bool(true));
+                "オンボードメモリモードを有効化しました (デモ)".to_string()
+            }
             "reset_profile" | "factory_reset" | "reset_keymap" | "reset_perf"
             | "reset_lighting" => {
-                let fresh = if self.caps.keyboard.is_some() {
+                let fresh = if self.info.driver == DriverKind::Logitech {
+                    self.factory.clone()
+                } else if self.caps.keyboard.is_some() {
                     keyboard_state(&self.caps)
                 } else {
                     mouse_state(&self.caps)
@@ -1577,6 +1628,66 @@ fn lamzu_state(caps: &Capabilities) -> DeviceState {
                 enabled: false,
                 points: crate::lamzu::adaptive_presets()[0].1.clone(),
             }),
+        }),
+        keyboard: None,
+        lighting: BTreeMap::new(),
+        peq: None,
+    }
+}
+
+// ====================================================================== Logicool G502 X LIGHTSPEED
+
+fn logitech_g502x_state(caps: &Capabilities) -> DeviceState {
+    let mut settings = BTreeMap::new();
+    for (id, v) in [
+        ("polling_rate", SettingValue::Choice(1000)),
+        ("onboard_mode", SettingValue::Bool(true)),
+    ] {
+        if caps.setting(id).is_some() {
+            settings.insert(id.to_string(), v);
+        }
+    }
+    let colors = [0x2F6BFFu32, 0x22D36B, 0xFFD21A, 0xFF8A3D, 0xFF3040];
+    let stages = [400u32, 800, 1600, 3200, 6400]
+        .iter()
+        .zip(colors)
+        .map(|(&x, c)| DpiStage {
+            x,
+            y: None,
+            color: Rgb::hex(c),
+            enabled: true,
+        })
+        .collect();
+    DeviceState {
+        profile: ProfileState {
+            active: 0,
+            names: vec![
+                "デスクトップ".into(),
+                "FPS".into(),
+                "作業用".into(),
+                String::new(),
+                String::new(),
+            ],
+        },
+        settings,
+        mouse: Some(MouseState {
+            stages,
+            active_stage: 2,
+            buttons: vec![
+                ButtonAction::Mouse(MouseFn::Left),
+                ButtonAction::Mouse(MouseFn::Right),
+                ButtonAction::Mouse(MouseFn::Middle),
+                ButtonAction::Mouse(MouseFn::Back),
+                ButtonAction::Mouse(MouseFn::Forward),
+                ButtonAction::Dpi(DpiFn::Shift(400)),
+                ButtonAction::Dpi(DpiFn::Down),
+                ButtonAction::Dpi(DpiFn::Up),
+                ButtonAction::ProfileCycle,
+                ButtonAction::Mouse(MouseFn::ScrollLeft),
+                ButtonAction::Mouse(MouseFn::ScrollRight),
+            ],
+            macros: vec![],
+            adaptive: None,
         }),
         keyboard: None,
         lighting: BTreeMap::new(),

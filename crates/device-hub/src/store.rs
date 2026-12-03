@@ -938,6 +938,8 @@ impl Hub {
                             if renamed {
                                 s.info.name = info.name.clone();
                                 s.info.model = info.model.clone();
+                            }
+                            if renamed || woke {
                                 let _ = s.tx.send(Job::Open);
                             }
                         }
@@ -950,9 +952,6 @@ impl Hub {
                             if info.battery.is_some() {
                                 d.battery = info.battery;
                             }
-                        }
-                        if woke {
-                            self.reload_inner(&id, false);
                         }
                     }
                     HubEvent::Progress {

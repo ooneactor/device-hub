@@ -22,6 +22,20 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 
 fn main() {
+    if std::env::args().any(|a| a == "--enable-autostart") {
+        if let Err(e) = device_hub::resident::set_autostart(true) {
+            eprintln!("スタートアップ登録に失敗しました: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args().any(|a| a == "--disable-autostart") {
+        if let Err(e) = device_hub::resident::set_autostart(false) {
+            eprintln!("スタートアップ解除に失敗しました: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if !device_hub::resident::single_instance() {
         return;
     }

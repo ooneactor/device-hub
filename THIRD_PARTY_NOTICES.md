@@ -29,3 +29,11 @@ with MIT terms for icons derived from Feather). See `licenses/lucide-LICENSE`.
 The repository documents observed protocol behavior and includes device
 report captures used as test fixtures. Copies of vendor web bundles and
 extracted source files are kept outside the tracked source tree.
+
+Logitech HID++ 2.0 protocol definitions (`0x8100` onboard profile layout,
+CRC-16-CCITT parameters, device quirks such as `INDEX_OFFSET`, battery
+voltage-to-percent curve, and HID++ feature IDs) were cross-checked against
+public documentation, [libratbag](https://github.com/libratbag/libratbag)
+(MIT license), and [Solaar](https://github.com/pwr-Solaar/Solaar) (GPL-2.0
+documentation reference). No third-party source code was copied into the
+Rust implementation.

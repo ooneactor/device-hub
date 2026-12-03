@@ -72,6 +72,8 @@ pub enum DriverKind {
     Atk,
     /// www.lamzu.net / Aurora 系 (64B feature report、if2 FFFF:00)。
     Lamzu,
+    /// Logicool / Logitech HID++ 2.0 系 (usage_page 0xFF00 / usage 0x02、20B long report 0x11)。
+    Logitech,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }

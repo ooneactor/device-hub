@@ -25,7 +25,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       - name: Release build
-        run: cargo build --release --locked -p device-hub -p devhub-obs
+        run: |
+          cargo build --release --locked -p device-hub -p devhub-obs
+          cargo build --release --locked -p devhub-hid --example logiprobe
       - name: Stage Windows distribution
         run: ./scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
