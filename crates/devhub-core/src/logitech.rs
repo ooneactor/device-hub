@@ -50,7 +50,7 @@ const ONBOARD: u8 = 1;
 const HOST: u8 = 2;
 const POLLING_RATES: [u16; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
 
-// Verified against real G502 X LIGHTSPEED 0x8100 profile sector dumps (11 buttons):
+// Verified against real G502 X LIGHTSPEED 0x8100 profile sector dumps (11 buttons, plus 11-12 scroll):
 // [0..3] L/R/M/Back, [4] DPI Shift (90 07), [5] Forward (80 01 00 10),
 // [6..7] Wheel Left/Right (90 01/02), [8] Profile Cycle (90 0A), [9..10] DPI Up/Down (90 03/04).
 const G502_BUTTONS: &[&str] = &[
@@ -58,13 +58,15 @@ const G502_BUTTONS: &[&str] = &[
     "右クリック (G2)",
     "ホイールクリック (G3)",
     "戻る (G4)",
-    "DPI シフト",
+    "DPI シフト (G6)",
     "進む (G5)",
     "ホイール左チルト",
     "ホイール右チルト",
     "プロファイル切替 (G9)",
     "DPI アップ (G8)",
     "DPI ダウン (G7)",
+    "ホイール下スクロール",
+    "ホイール上スクロール",
 ];
 const PRO_BUTTONS: &[&str] = &[
     "左クリック",

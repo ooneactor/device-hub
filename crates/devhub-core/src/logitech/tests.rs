@@ -752,4 +752,51 @@ fn g502x_lightspeed_real_255_byte_hardware_crc_and_slot_vectors() {
         codec::decode_button(codec::read_button_raw(&prof, 10).unwrap(), 100),
         ButtonAction::Dpi(DpiFn::Down)
     );
+
+    // Verify write_directory reproduces the exact 255-byte hardware directory (CRC 0xD96A)
+    // when profiles 0 and 1 are enabled at sectors 1 and 2, and profiles 2..5 are disabled!
+    let mut mock_dev = MockHidppDevice::g502x_lightspeed();
+    let p2 = make_g502x_profile_sector(255, "Alternate");
+    mock_dev.sectors.clear();
+    mock_dev.sectors.insert(0x0000, vec![0xFFu8; 255]); // blank dir forces write_directory
+    mock_dev.sectors.insert(0x0001, prof.clone());
+    mock_dev.sectors.insert(0x0002, p2.clone());
+    mock_dev.active_profile_sector = 0x0001;
+    let mock = Arc::new(Mutex::new(mock_dev));
+    let core = LogitechCore::open(
+        MockTransport(mock.clone()),
+        dummy_info(0xC547, Transport::Wireless24G),
+        &MODELS[0],
+        true,
+        None,
+    )
+    .unwrap();
+    // Write profile 0 and profile 1 to initialize directory entries 0 & 1 as enabled.
+    core.apply(&Change::Profile(0)).unwrap();
+    core.apply(&Change::Profile(1)).unwrap();
+    let written_dir = mock.lock().unwrap().sectors.get(&0x0000).unwrap().clone();
+    assert_eq!(
+        written_dir, dir,
+        "generated 255-byte directory must match real G HUB hardware dump byte-for-byte (CRC 0xD96A)"
+    );
+}
+
+#[test]
+fn corrupted_non_blank_directory_refuses_to_overwrite_flash() {
+    let mut mock_dev = MockHidppDevice::g502x_lightspeed();
+    let mut bad_dir = mock_dev.sectors.get(&0x0000).unwrap().clone();
+    bad_dir[254] ^= 0xFF; // corrupt CRC on non-blank directory
+    mock_dev.sectors.insert(0x0000, bad_dir);
+    let mock = Arc::new(Mutex::new(mock_dev));
+    let core = LogitechCore::open(
+        MockTransport(mock.clone()),
+        dummy_info(0xC547, Transport::Wireless24G),
+        &MODELS[0],
+        true,
+        None,
+    )
+    .unwrap();
+    // Must refuse to overwrite rather than treating corrupted directory as empty!
+    assert!(core.read().is_err());
+    assert_eq!(mock.lock().unwrap().write_count, 0);
 }

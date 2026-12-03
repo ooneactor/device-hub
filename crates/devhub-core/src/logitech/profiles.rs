@@ -356,8 +356,8 @@ impl<T: HidppTransport> Session<T> {
     }
 
     pub(super) fn dump_sector(&self, sector: u16) -> Result<Vec<u8>> {
-        let desc = self.description()?;
-        self.read_sector(sector, desc.sector_size)
+        let size = self.description.map_or(255, |d| d.sector_size);
+        self.read_sector(sector, size)
     }
 
     /// Decodes the 16-bit sector address returned by `0x8100 getCurrentProfile` into a 0-based
@@ -377,7 +377,7 @@ impl<T: HidppTransport> Session<T> {
             .and_then(|m| m.addresses.iter().position(|&a| a != 0 && a == sector))
         {
             pos as u8
-        } else if sector >= 1 && sector <= u16::from(desc.profile_count) {
+        } else if (1..=u16::from(desc.profile_count)).contains(&sector) {
             (sector - 1) as u8
         } else {
             0
@@ -478,6 +478,38 @@ impl<T: HidppTransport> Session<T> {
         Ok(data)
     }
 
+    fn is_blank_sector(data: &[u8]) -> bool {
+        data.iter().all(|&b| b == 0xFF) || data.iter().all(|&b| b == 0x00)
+    }
+
+    /// Reads an onboard flash sector and validates its CRC-16-CCITT, retrying once on a
+    /// non-blank CRC mismatch so a transient wireless drop never causes flash to be treated
+    /// as uninitialized and overwritten.
+    ///
+    /// Returns `Ok(Some(buf))` on valid CRC, `Ok(None)` when flash is genuinely unwritten
+    /// (`ERR_INVALID_ARGUMENT` or all-`0xFF`/all-`0x00`), and `Err` on persistent corruption
+    /// or transport failure.
+    fn read_sector_verified(&self, sector: u16, sector_size: u16) -> Result<Option<Vec<u8>>> {
+        for attempt in 0..2 {
+            match self.read_sector(sector, sector_size) {
+                Ok(buf) if codec::verify_crc(&buf) => return Ok(Some(buf)),
+                Ok(buf) if Self::is_blank_sector(&buf) => return Ok(None),
+                Ok(_) if attempt == 0 => continue,
+                Ok(_) => {
+                    return Err(protocol(
+                        "onboard memory sector CRC mismatch (refusing to overwrite)",
+                    ))
+                }
+                Err(HidppError::Device {
+                    version: 2,
+                    code: 0x02,
+                }) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(protocol("onboard memory sector CRC mismatch"))
+    }
+
     fn load_memory(&mut self) -> Result<()> {
         if self.memory.is_some() {
             return Ok(());
@@ -489,45 +521,41 @@ impl<T: HidppTransport> Session<T> {
         let mut written = vec![false; count];
         let mut dir_valid = false;
 
-        // Only treat CRC mismatch or ERR_INVALID_ARGUMENT (unwritten flash) as empty directory.
-        // Propagate real I/O, Offline, and Timeout errors so a transient failure never overwrites flash!
-        match self.read_sector(USER_DIR_SECTOR, desc.sector_size) {
-            Ok(dir) if codec::verify_crc(&dir) => {
-                dir_valid = true;
-                for i in 0..count {
-                    let off = i * 4;
-                    if off + 4 > dir.len() {
-                        break;
-                    }
-                    let addr = be16(&dir[off..off + 2]);
-                    if addr == 0xFFFF {
-                        break;
-                    }
-                    addresses[i] = addr;
-                    enabled[i] = dir[off + 2] != 0;
+        // Retry once on CRC mismatch and refuse to clobber non-blank corrupted directory data.
+        if let Some(dir) = self.read_sector_verified(USER_DIR_SECTOR, desc.sector_size)? {
+            dir_valid = true;
+            for (i, (addr_slot, enabled_slot)) in
+                addresses.iter_mut().zip(enabled.iter_mut()).enumerate()
+            {
+                let off = i * 4;
+                if off + 4 > dir.len() {
+                    break;
                 }
+                let addr = be16(&dir[off..off + 2]);
+                if addr == 0xFFFF {
+                    break;
+                }
+                *addr_slot = addr;
+                *enabled_slot = dir[off + 2] != 0;
             }
-            Ok(_) | Err(HidppError::Device {
-                version: 2,
-                code: 0x02,
-            }) => {}
-            Err(e) => return Err(e),
         }
 
         let mut profiles = Vec::with_capacity(count);
         for (i, &addr) in addresses.iter().enumerate() {
             if dir_valid && addr != 0 && addr < ROM_PROFILE_BASE {
-                match self.read_sector(addr, desc.sector_size) {
-                    Ok(buf) if codec::verify_crc(&buf) => {
+                match self.read_sector_verified(addr, desc.sector_size) {
+                    Ok(Some(buf)) => {
                         written[i] = true;
                         profiles.push(buf);
                         continue;
                     }
-                    Ok(_) | Err(HidppError::Device {
-                        version: 2,
-                        code: 0x02,
-                    }) => {}
-                    Err(e) => return Err(e),
+                    Ok(None) => {}
+                    // Refuse to overwrite an enabled user profile on persistent CRC error;
+                    // disabled profiles can safely fall back to ROM without blocking edits.
+                    Err(e) if enabled[i] => return Err(e),
+                    Err(HidppError::Offline) => return Err(HidppError::Offline),
+                    Err(HidppError::Timeout) => return Err(HidppError::Timeout),
+                    Err(_) => {}
                 }
             }
             // Fall back to factory ROM profile without claiming user flash is written.
@@ -545,8 +573,13 @@ impl<T: HidppTransport> Session<T> {
         Ok(())
     }
 
+    fn max_user_sector(desc: ProfilesDescription) -> u16 {
+        // Sector 0 is the directory, so valid profile/macro sectors are 1..sector_count.
+        u16::from(desc.sector_count.saturating_sub(1).max(desc.profile_count))
+    }
+
     fn allocate_sector(addresses: &[u16], preferred: u16, max_sector: u16) -> Result<u16> {
-        if preferred >= 1 && preferred <= max_sector && !addresses.contains(&preferred) {
+        if (1..=max_sector).contains(&preferred) && !addresses.contains(&preferred) {
             return Ok(preferred);
         }
         (1..=max_sector)
@@ -556,6 +589,7 @@ impl<T: HidppTransport> Session<T> {
 
     fn write_directory(&mut self) -> Result<()> {
         let desc = self.description()?;
+        let max_sector = Self::max_user_sector(desc);
         let (addresses, enabled, written) = {
             let mem = self
                 .memory
@@ -565,18 +599,26 @@ impl<T: HidppTransport> Session<T> {
         };
         let size = usize::from(desc.sector_size);
         let mut dir = vec![0xFFu8; size];
+        let mut used = addresses.clone();
         let mut pos = 0usize;
-        for i in 0..addresses.len() {
+        for (i, (&existing, (&en, &wr))) in addresses
+            .iter()
+            .zip(enabled.iter().zip(written.iter()))
+            .enumerate()
+        {
             if pos + 4 > size - 2 {
                 break;
             }
-            let addr = if addresses[i] != 0 {
-                addresses[i]
+            let addr = if existing != 0 {
+                existing
             } else {
-                (i + 1) as u16
+                let picked = Self::allocate_sector(&used, (i + 1) as u16, max_sector)
+                    .unwrap_or((i + 1) as u16);
+                used[i] = picked;
+                picked
             };
             // Only mark a profile enabled in the directory if its sector has valid flash data.
-            let is_on = enabled[i] && written[i];
+            let is_on = en && wr;
             let [hi, lo] = addr.to_be_bytes();
             dir[pos] = hi;
             dir[pos + 1] = lo;
@@ -591,6 +633,10 @@ impl<T: HidppTransport> Session<T> {
             dir[pos + 3] = 0x00;
         }
         self.write_sector(USER_DIR_SECTOR, &mut dir, true)?;
+        let verify = self.read_sector(USER_DIR_SECTOR, desc.sector_size)?;
+        if verify != dir || !codec::verify_crc(&verify) {
+            return Err(protocol("onboard directory write verification failed"));
+        }
         if let Some(mem) = self.memory.as_mut() {
             mem.dir_dirty = false;
         }
@@ -604,7 +650,7 @@ impl<T: HidppTransport> Session<T> {
         self.load_memory()?;
         let desc = self.description()?;
         let idx = usize::from(index);
-        let max_sector = u16::from(desc.sector_count.max(desc.profile_count));
+        let max_sector = Self::max_user_sector(desc);
         let (mut buf, sector, changed, need_dir) = {
             let mem = self
                 .memory
@@ -618,10 +664,11 @@ impl<T: HidppTransport> Session<T> {
             edit(&mut copy, &desc)?;
             codec::seal_crc(&mut copy);
             let existing = mem.addresses[idx];
-            let (sector, new_addr) = if existing >= 1 && existing <= max_sector {
+            let (sector, new_addr) = if (1..=max_sector).contains(&existing) {
                 (existing, false)
             } else {
-                let allocated = Self::allocate_sector(&mem.addresses, u16::from(index) + 1, max_sector)?;
+                let allocated =
+                    Self::allocate_sector(&mem.addresses, u16::from(index) + 1, max_sector)?;
                 (allocated, true)
             };
             let changed = copy != *orig || !mem.written[idx];
@@ -633,6 +680,11 @@ impl<T: HidppTransport> Session<T> {
         }
         if changed {
             self.write_sector(sector, &mut buf, true)?;
+            // Read back and verify every byte + CRC before marking the sector enabled in directory.
+            let verify = self.read_sector(sector, desc.sector_size)?;
+            if verify != buf || !codec::verify_crc(&verify) {
+                return Err(protocol("onboard profile write verification failed"));
+            }
         }
         if let Some(mem) = self.memory.as_mut() {
             mem.addresses[idx] = sector;

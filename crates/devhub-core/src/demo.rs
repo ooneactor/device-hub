@@ -241,7 +241,7 @@ impl DemoDriver {
         let caps = crate::logitech::build_caps(
             model,
             5,
-            model.buttons.len() as u8,
+            11,
             None,
             &[125, 250, 500, 1000],
             (model.dpi_min, model.dpi_max, model.dpi_step),
