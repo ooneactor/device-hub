@@ -118,6 +118,7 @@ impl Shell {
             DeviceKind::Mouse => "mouse",
             DeviceKind::Keyboard => "keyboard",
             DeviceKind::AirConditioner => "air-vent",
+            DeviceKind::Gamepad => "gamepad-2",
             DeviceKind::Other if info.driver == DriverKind::Walkplay => "headphones",
             DeviceKind::Other => "usb",
         };
@@ -362,13 +363,18 @@ impl Shell {
         let mut c = div().relative().p(px(20.)).flex().flex_col().items_center();
         if unsupported {
             let i = info.expect("info");
+            let details = devhub_core::registry::configuration_guidance(&i)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} ({:04X}:{:04X}) は検出できていますが、プロトコルドライバが未実装です。docs/ADD_DEVICE.md の手順で追加できます。",
+                        i.name, i.vid, i.pid
+                    )
+                });
             c = c.child(ui::empty_state(
                 "puzzle",
                 "このデバイスはまだ設定できません",
-                &format!(
-                    "{} ({:04X}:{:04X}) は検出できていますが、プロトコルドライバが未実装です。docs/ADD_DEVICE.md の手順で追加できます。",
-                    i.name, i.vid, i.pid
-                ),
+                &details,
             ));
         } else {
             c = c

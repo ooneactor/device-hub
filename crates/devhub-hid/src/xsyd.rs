@@ -1553,6 +1553,7 @@ impl XsydDriver {
             profile: self.read_profile().unwrap_or_default(),
             settings,
             mouse: None,
+            gamepad: None,
             keyboard: Some(KeyboardState {
                 keymap,
                 perf,
@@ -2134,6 +2135,7 @@ fn build_caps(xs: &XsydInfo) -> Capabilities {
             renamable: true,
         }),
         mouse: None,
+        gamepad: None,
         keyboard: Some(KeyboardCaps {
             layout: registry::su66max_layout(),
             layers: (0..xs.layers)
@@ -2419,6 +2421,7 @@ impl DeviceDriver for XsydDriver {
             profile,
             settings,
             mouse: None,
+            gamepad: None,
             keyboard: Some(KeyboardState {
                 keymap,
                 perf,

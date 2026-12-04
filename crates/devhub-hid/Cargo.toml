@@ -13,3 +13,9 @@ aes = "0.8"
 cbc = "0.1"
 md-5 = "0.10"
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Gaming_Input", "Gaming_Input_Custom", "System", "Win32_System_Com", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties"] }
+# Pin exact version because `gamesir.rs` uses `#[doc(hidden)]` `windows_core::imp::define_interface!`
+# / `interface_hierarchy!` for the Windows.Gaming.Input `IGameControllerImpl` COM ABI shim.
+windows-core = "=0.62.2"

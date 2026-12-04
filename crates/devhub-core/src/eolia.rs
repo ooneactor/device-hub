@@ -961,6 +961,7 @@ impl<T: EchonetTransport> DeviceDriver for EoliaCore<T> {
             settings,
             mouse: None,
             keyboard: None,
+            gamepad: None,
             lighting: BTreeMap::new(),
             peq: None,
             climate: Some(climate),

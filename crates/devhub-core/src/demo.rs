@@ -45,6 +45,7 @@ impl DemoHub {
             Arc::new(DemoDriver::lamzu()),
             Arc::new(DemoDriver::logitech_g502x()),
             Arc::new(DemoDriver::eolia()),
+            Arc::new(DemoDriver::gamesir_g7pro()),
         ];
         drivers.shrink_to_fit();
         Self {
@@ -129,6 +130,37 @@ pub struct DemoDriver {
 }
 
 impl DemoDriver {
+    fn gamesir_g7pro() -> Self {
+        let state = crate::gamesir::profiles::demo_state();
+        let mut caps = crate::gamesir::profiles::capabilities(true);
+        caps.actions.retain(|action| action.id == "rumble_test");
+        Self {
+            info: DeviceInfo {
+                id: DeviceId("demo:g7-pro".into()),
+                kind: DeviceKind::Gamepad,
+                name: "GameSir G7 Pro".into(),
+                vendor: "GameSir".into(),
+                model: "g7-pro".into(),
+                vid: registry::GAMESIR_VID,
+                pid: 0x1004,
+                transport: Transport::Wireless24G,
+                firmware: Some("2.4.4".into()),
+                dongle_firmware: Some("1.5.2".into()),
+                serial: None,
+                driver: DriverKind::Gamesir,
+                battery: Some(Battery { percent: Some(81), charging: false }),
+                supported: true,
+                asleep: false,
+                board_id: None,
+            },
+            caps,
+            factory: state.clone(),
+            state: Mutex::new(state),
+            saved: Mutex::new(BTreeMap::new()),
+            born: Instant::now(),
+        }
+    }
+
     fn mouse(
         id: &str,
         name: &str,
@@ -377,6 +409,13 @@ impl DeviceDriver for DemoDriver {
                         .get(&p)
                         .cloned()
                         .unwrap_or_else(|| self.factory.clone());
+                    if self.caps.gamepad.is_some() {
+                        for field in self.caps.settings.iter().filter(|f| f.section == section::POWER) {
+                            if let Some(value) = s.settings.get(&field.id) {
+                                next.settings.insert(field.id.clone(), value.clone());
+                            }
+                        }
+                    }
                     next.profile.names = s.profile.names.clone();
                     *s = next;
                     s.profile.active = p;
@@ -397,8 +436,8 @@ impl DeviceDriver for DemoDriver {
                 m.active_stage = a;
             }
             Change::Button { slot, action } => {
-                let m = s.mouse.as_mut().ok_or(HubError::Unsupported("mouse"))?;
-                if let Some(b) = m.buttons.get_mut(slot) {
+                let buttons = s.buttons_mut().ok_or(HubError::Unsupported("button"))?;
+                if let Some(b) = buttons.get_mut(slot) {
                     *b = action;
                 }
             }
@@ -520,6 +559,7 @@ impl DeviceDriver for DemoDriver {
                     reload: true,
                 });
             }
+            "rumble_test" => "振動テストが完了しました (デモ)".into(),
             "pair" => "ペアリングモードに入りました (デモ)".to_string(),
             "calibrate" => {
                 "キャリブレーションを開始しました。全キーを底まで押してください (デモ)".to_string()
@@ -914,6 +954,7 @@ pub fn mouse_caps(wireless: bool, magnetic: bool) -> Capabilities {
             live_buttons: if magnetic { vec![0, 1] } else { vec![] },
             adaptive_dpi: None,
         }),
+        gamepad: None,
         keyboard: None,
         lighting: vec![],
         battery: wireless,
@@ -1005,6 +1046,7 @@ fn mouse_state(caps: &Capabilities) -> DeviceState {
             },
             adaptive: None,
         }),
+        gamepad: None,
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: None,
@@ -1216,6 +1258,7 @@ pub fn keyboard_caps() -> Capabilities {
             renamable: true,
         }),
         mouse: None,
+        gamepad: None,
         keyboard: Some(KeyboardCaps {
             layout,
             layers: vec!["メイン".into(), "Fn".into()],
@@ -1448,6 +1491,7 @@ fn keyboard_state(caps: &Capabilities) -> DeviceState {
         },
         settings,
         mouse: None,
+        gamepad: None,
         keyboard: Some(KeyboardState {
             keymap: vec![main, fnl],
             perf,
@@ -1546,6 +1590,7 @@ fn dac_caps() -> Capabilities {
         ],
         profiles: None,
         mouse: None,
+        gamepad: None,
         keyboard: None,
         lighting: vec![],
         battery: false,
@@ -1592,6 +1637,7 @@ fn dac_state(caps: &Capabilities) -> DeviceState {
         profile: ProfileState::default(),
         settings,
         mouse: None,
+        gamepad: None,
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: Some(
@@ -1670,6 +1716,7 @@ fn lamzu_state(caps: &Capabilities) -> DeviceState {
                 points: crate::lamzu::adaptive_presets()[0].1.clone(),
             }),
         }),
+        gamepad: None,
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: None,
@@ -1731,6 +1778,7 @@ fn logitech_g502x_state(caps: &Capabilities) -> DeviceState {
             macros: vec![],
             adaptive: None,
         }),
+        gamepad: None,
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: None,
@@ -1761,6 +1809,7 @@ fn eolia_state(caps: &Capabilities) -> DeviceState {
         settings,
         mouse: None,
         keyboard: None,
+        gamepad: None,
         lighting: BTreeMap::new(),
         peq: None,
         climate: Some(ClimateState {

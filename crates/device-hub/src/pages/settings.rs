@@ -149,15 +149,23 @@ impl Shell {
                             Some("image"),
                             Btn::Glass,
                             cx,
-                            |this, _, cx| {
-                                if let Some(f) = rfd::FileDialog::new()
-                                    .add_filter("画像", &["png", "jpg", "jpeg"])
-                                    .pick_file()
-                                {
-                                    this.prefs.wallpaper = Some(f.display().to_string());
-                                    this.prefs.save();
-                                    cx.notify();
-                                }
+                            |_, _, cx| {
+                                cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
+                                    let Some(handle) = rfd::AsyncFileDialog::new()
+                                        .add_filter("画像", &["png", "jpg", "jpeg"])
+                                        .pick_file()
+                                        .await
+                                    else {
+                                        return;
+                                    };
+                                    let path = handle.path().display().to_string();
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.prefs.wallpaper = Some(path);
+                                        this.prefs.save();
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
                             },
                         ))
                         .when(wall.is_some(), |d| {

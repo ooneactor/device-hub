@@ -443,7 +443,9 @@ pub(super) fn encode_button(action: &ButtonAction) -> Result<[u8; 4]> {
         ButtonAction::Macro { .. }
         | ButtonAction::Fire { .. }
         | ButtonAction::PollingCycle
-        | ButtonAction::ScrollModeToggle => {
+        | ButtonAction::ScrollModeToggle
+        | ButtonAction::Gamepad(_)
+        | ButtonAction::Default => {
             Err(invalid("action type is not supported by Logitech HID++ onboard profiles"))
         }
     }

@@ -97,7 +97,8 @@ impl Tab {
 pub fn tab_of_section(section: &str, keyboard: bool) -> Tab {
     use devhub_core::section::*;
     match section {
-        PERFORMANCE | SENSOR | CLICK | MAGNETIC | POWER if !keyboard => Tab::Performance,
+        PERFORMANCE | SENSOR | CLICK | MAGNETIC | POWER | STICKS | TRIGGERS | VIBRATION | GAMEPAD
+            if !keyboard => Tab::Performance,
         LIGHTING => Tab::Lighting,
         AUDIO => Tab::Audio,
         CLIMATE => Tab::Climate,
@@ -108,22 +109,17 @@ pub fn tab_of_section(section: &str, keyboard: bool) -> Tab {
 pub fn tabs_for(caps: &Capabilities) -> Vec<Tab> {
     let mut v = vec![];
     let kb = caps.keyboard.is_some();
-    if let Some(m) = &caps.mouse {
+    if caps.mouse.is_some() {
         v.push(Tab::Dpi);
-        if !m.buttons.is_empty() {
-            v.push(Tab::Buttons);
-        }
-        if caps
-            .settings
-            .iter()
-            .any(|s| tab_of_section(&s.section, false) == Tab::Performance)
-            || caps
-                .actions
-                .iter()
-                .any(|a| tab_of_section(&a.section, false) == Tab::Performance)
-        {
-            v.push(Tab::Performance);
-        }
+    }
+    if !caps.button_slots().is_empty() {
+        v.push(Tab::Buttons);
+    }
+    if (caps.mouse.is_some() || caps.gamepad.is_some())
+        && (caps.settings.iter().any(|s| tab_of_section(&s.section, false) == Tab::Performance)
+            || caps.actions.iter().any(|a| tab_of_section(&a.section, false) == Tab::Performance))
+    {
+        v.push(Tab::Performance);
     }
     if let Some(k) = &caps.keyboard {
         v.push(Tab::Keymap);
@@ -1462,17 +1458,14 @@ impl Shell {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // ボタン割り当て中のキー取り込み。
-        if let Some(Modal::Button {
-            draft,
-            capture: true,
-            ..
-        }) = self.modal.as_mut()
-        {
-            if let Some(u) = crate::keycode::usage_of(&e.keystroke.key) {
+        if matches!(self.modal, Some(Modal::Button { capture: true, .. })) {
+            let usage = crate::keycode::usage_of(&e.keystroke.key);
+            let pad = self.cur().and_then(|s| s.caps.as_ref()?.gamepad.as_ref());
+            let single_key = pad.is_some();
+            let usage = usage.filter(|u| pad.is_none_or(|p| p.key_targets.contains(u)));
+            if let (Some(u), Some(Modal::Button { draft, .. })) = (usage, self.modal.as_mut()) {
                 let m = crate::keycode::mods_of(&e.keystroke.modifiers);
-                let m = if crate::keycode::usage_of(&e.keystroke.key)
-                    .is_some_and(|u| (0xE0..=0xE7).contains(&u))
-                {
+                let m = if single_key || (0xE0..=0xE7).contains(&u) {
                     0
                 } else {
                     m
@@ -1978,6 +1971,7 @@ impl Shell {
             DeviceKind::Mouse => "mouse",
             DeviceKind::Keyboard => "keyboard",
             DeviceKind::AirConditioner => "air-vent",
+            DeviceKind::Gamepad => "gamepad-2",
             DeviceKind::Other if d.driver == DriverKind::Walkplay => "headphones",
             DeviceKind::Other => "usb",
         };

@@ -44,6 +44,7 @@ impl fmt::Display for DeviceId {
 pub enum DeviceKind {
     Mouse,
     Keyboard,
+    Gamepad,
     /// レシーバー単体など。
     Other,
     /// エアコン等の空調機器 (ECHONET Lite 等)。
@@ -78,6 +79,7 @@ pub enum DriverKind {
     Lamzu,
     /// Logicool / Logitech HID++ 2.0 系 (usage_page 0xFF00 / usage 0x02、20B long report 0x11)。
     Logitech,
+    Gamesir,
     /// 未割り当て (検出だけできる)。
     Unsupported,
     /// Panasonic エオリア エアコン (ECHONET Lite UDP 3610)。
@@ -216,6 +218,10 @@ pub enum SettingKind {
 
 /// 設定を並べるカード (UI の section)。未知の文字列でも UI は「その他」に並べるだけで落ちない。
 pub mod section {
+    pub const STICKS: &str = "sticks";
+    pub const TRIGGERS: &str = "triggers";
+    pub const VIBRATION: &str = "vibration";
+    pub const GAMEPAD: &str = "gamepad";
     /// ポーリングレート・USB モード・高速モード等。
     pub const PERFORMANCE: &str = "performance";
     /// LOD・MotionSync・直線補正・リップル・センサー角度等。
@@ -548,10 +554,69 @@ pub enum MacroRun {
     Toggle,
 }
 
-/// マウスボタン 1 個の割り当て。
+/// A native gamepad button that can be used as a remap target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GamepadFn {
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+    Lb,
+    Rb,
+    Ls,
+    Rs,
+    A,
+    B,
+    X,
+    Y,
+    Home,
+    View,
+    Menu,
+    Share,
+    L4,
+    L5,
+    R4,
+    R5,
+    Lt,
+    Rt,
+}
+
+impl GamepadFn {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DpadUp => "D-pad ↑",
+            Self::DpadDown => "D-pad ↓",
+            Self::DpadLeft => "D-pad ←",
+            Self::DpadRight => "D-pad →",
+            Self::Lb => "LB",
+            Self::Rb => "RB",
+            Self::Ls => "L3",
+            Self::Rs => "R3",
+            Self::A => "A",
+            Self::B => "B",
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Home => "Home",
+            Self::View => "View",
+            Self::Menu => "Menu",
+            Self::Share => "Share",
+            Self::L4 => "L4",
+            Self::L5 => "L5",
+            Self::R4 => "R4",
+            Self::R5 => "R5",
+            Self::Lt => "LT",
+            Self::Rt => "RT",
+        }
+    }
+}
+
+/// A physical button assignment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ButtonAction {
     Disabled,
+    /// Restore the physical control's factory assignment.
+    Default,
+    Gamepad(GamepadFn),
     Mouse(MouseFn),
     Dpi(DpiFn),
     /// 連射: `button` を `count` 回、`interval_ms` 間隔で。
@@ -587,6 +652,8 @@ pub enum ButtonAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ButtonActionKind {
     Disabled,
+    Default,
+    Gamepad,
     Mouse,
     Dpi,
     Fire,
@@ -602,6 +669,8 @@ impl ButtonAction {
     pub fn kind(&self) -> ButtonActionKind {
         match self {
             ButtonAction::Disabled => ButtonActionKind::Disabled,
+            ButtonAction::Default => ButtonActionKind::Default,
+            ButtonAction::Gamepad(_) => ButtonActionKind::Gamepad,
             ButtonAction::Mouse(_) => ButtonActionKind::Mouse,
             ButtonAction::Dpi(_) => ButtonActionKind::Dpi,
             ButtonAction::Fire { .. } => ButtonActionKind::Fire,
@@ -1186,6 +1255,7 @@ pub struct Capabilities {
     pub actions: Vec<ActionSpec>,
     pub profiles: Option<ProfileCaps>,
     pub mouse: Option<MouseCaps>,
+    pub gamepad: Option<GamepadCaps>,
     pub keyboard: Option<KeyboardCaps>,
     /// 照明の領域 (マウス・キーボード共通)。
     pub lighting: Vec<LightArea>,
@@ -1220,6 +1290,7 @@ impl Capabilities {
             actions: vec![],
             profiles: None,
             mouse: None,
+            gamepad: None,
             keyboard: None,
             lighting: vec![],
             battery: false,
@@ -1228,9 +1299,47 @@ impl Capabilities {
             firmware_feed: None,
         }
     }
+    pub fn button_slots(&self) -> &[ButtonSlot] {
+        if let Some(mouse) = &self.mouse {
+            &mouse.buttons
+        } else if let Some(gamepad) = &self.gamepad {
+            &gamepad.buttons
+        } else {
+            &[]
+        }
+    }
+
     pub fn setting(&self, id: &str) -> Option<&SettingSpec> {
         self.settings.iter().find(|s| s.id == id)
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GamepadCaps {
+    pub buttons: Vec<ButtonSlot>,
+    pub button_kinds: Vec<ButtonActionKind>,
+    pub gamepad_targets: Vec<GamepadFn>,
+    pub mouse_targets: Vec<MouseFn>,
+    /// HID keyboard usages accepted as individual keys.
+    pub key_targets: Vec<u16>,
+}
+
+impl GamepadCaps {
+    pub fn supports_action(&self, action: &ButtonAction) -> bool {
+        self.button_kinds.contains(&action.kind())
+            && match action {
+                ButtonAction::Gamepad(target) => self.gamepad_targets.contains(target),
+                ButtonAction::Mouse(target) => self.mouse_targets.contains(target),
+                ButtonAction::Key(key) => key.mods == 0 && self.key_targets.contains(&key.usage),
+                ButtonAction::Unsupported { .. } => false,
+                _ => true,
+            }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GamepadState {
+    pub buttons: Vec<ButtonAction>,
 }
 
 /// 全設定のスナップショット。serde でそのままファイルへ書き出せる (UI の「書き出し/読み込み」)。
@@ -1240,6 +1349,8 @@ pub struct DeviceState {
     /// `SettingSpec::id` → 値。読めなかった設定は入れない (UI はその行を無効表示)。
     pub settings: BTreeMap<String, SettingValue>,
     pub mouse: Option<MouseState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamepad: Option<GamepadState>,
     pub keyboard: Option<KeyboardState>,
     /// `LightArea::id` → 状態。
     pub lighting: BTreeMap<u8, LightingState>,
@@ -1249,6 +1360,16 @@ pub struct DeviceState {
     /// 空調テレメトリ (室内温度・湿度・消費電力等)。`Capabilities::climate` があるときだけ Some。
     #[serde(default)]
     pub climate: Option<ClimateState>,
+}
+
+impl DeviceState {
+    pub fn buttons_mut(&mut self) -> Option<&mut [ButtonAction]> {
+        if let Some(mouse) = &mut self.mouse {
+            Some(&mut mouse.buttons)
+        } else {
+            self.gamepad.as_mut().map(|pad| pad.buttons.as_mut_slice())
+        }
+    }
 }
 
 /// UI → ドライバの細粒度な変更。ドライバは**これ 1 件分だけ**を書けばよい。

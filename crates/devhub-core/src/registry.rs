@@ -52,12 +52,92 @@ const fn mf(
     }
 }
 
+pub const GAMESIR_VID: u16 = 0x3537;
+pub const G7_PRO_TRANSITION: u16 = 0x100A;
+pub const G7_PRO_NATIVE: u16 = 0x1022;
+pub const GAMESIR_TRANSITION_GUIDANCE: &str =
+    "100A (XInput / HID モード) から設定するには、GameSir Nexus でアプリモードに切り替え、Nexus を終了してください。";
+
+/// White Trimode の有線 (`1003`) とレシーバー (`1004`) は他機種 (T4 Kaleid 等) と PID を共有するため
+/// USB 製品名による照合が必須。
+pub const fn gamesir_is_shared_pid(pid: u16) -> bool {
+    matches!(pid, 0x1003 | 0x1004)
+}
+
+/// 登録済み GameSir PID に対応するトランスポート種別を返す。
+pub fn gamesir_transport_for_pid(pid: u16) -> Option<Transport> {
+    KNOWN
+        .iter()
+        .find(|k| k.vid == GAMESIR_VID && k.pid == pid)
+        .map(|k| k.transport)
+}
+
+const fn g7_pro(pid: u16, transport: Transport, driver: DriverKind) -> KnownDevice {
+    KnownDevice {
+        vid: GAMESIR_VID,
+        pid,
+        usage_page: None,
+        usage: None,
+        kind: DeviceKind::Gamepad,
+        vendor: "GameSir",
+        model: "g7-pro",
+        name: "GameSir G7 Pro",
+        transport,
+        driver,
+        verified: false,
+    }
+}
+
+const GAMESIR_GENERIC_TRANSITION: KnownDevice = KnownDevice {
+    model: "gamesir-xinput-hid",
+    name: "GameSir コントローラー (XInput / HID モード)",
+    ..g7_pro(G7_PRO_TRANSITION, Transport::Unknown, DriverKind::Unsupported)
+};
+
+/// GIP configuration, HID transition and native identities are discovered separately.
+pub fn gamesir_device(vid: u16, pid: u16, product: Option<&str>) -> Option<&'static KnownDevice> {
+    let product = product.map(str::to_ascii_lowercase);
+    if vid != GAMESIR_VID {
+        return None;
+    }
+    let g7_pro = product.as_ref().is_some_and(|p| {
+        p.contains("g7 pro") && !p.contains("8000") && !p.contains("8k")
+    });
+    if pid == G7_PRO_TRANSITION && !g7_pro {
+        return Some(&GAMESIR_GENERIC_TRANSITION);
+    }
+    if gamesir_is_shared_pid(pid) && !g7_pro
+        || product.as_ref().is_some_and(|p| p.contains("8000") || p.contains("8k"))
+    {
+        return None;
+    }
+    KNOWN.iter().find(|d| d.vid == vid && d.pid == pid)
+}
+
+pub fn configuration_guidance(info: &crate::DeviceInfo) -> Option<&'static str> {
+    (info.vid == GAMESIR_VID && info.pid == G7_PRO_TRANSITION).then_some(GAMESIR_TRANSITION_GUIDANCE)
+}
+
 /// 対応表。新デバイスはここへ追加する。
 ///
 /// mouse.fit の PID は `https://www.mouse.fit/Config/env-models.json` (2026-11 取得) の
 /// `PIDWired` / `PIDWireless` / `PIDWireless4K8K` から。usage_page/usage は
 /// HTS Plus Pro 実機 (0xFF02 / 0x02) と同じと仮定 — **他機種は実機で要確認**。
 pub const KNOWN: &[KnownDevice] = &[
+    g7_pro(0x1003, Transport::Wired, DriverKind::Gamesir),
+    g7_pro(0x1004, Transport::Wireless24G, DriverKind::Gamesir),
+    g7_pro(0x109B, Transport::Wired, DriverKind::Gamesir),
+    g7_pro(0x109C, Transport::Wireless24G, DriverKind::Gamesir),
+    g7_pro(0x10BA, Transport::Wired, DriverKind::Gamesir),
+    g7_pro(0x10BB, Transport::Wireless24G, DriverKind::Gamesir),
+    g7_pro(0x10A7, Transport::Wired, DriverKind::Gamesir),
+    g7_pro(0x10A8, Transport::Wireless24G, DriverKind::Gamesir),
+    g7_pro(0x105D, Transport::Wired, DriverKind::Gamesir),
+    g7_pro(0x105E, Transport::Wireless24G, DriverKind::Gamesir),
+    g7_pro(0x106A, Transport::Wired, DriverKind::Gamesir),
+    g7_pro(0x106B, Transport::Wireless24G, DriverKind::Gamesir),
+    g7_pro(G7_PRO_TRANSITION, Transport::Unknown, DriverKind::Unsupported),
+    g7_pro(G7_PRO_NATIVE, Transport::Unknown, DriverKind::Unsupported),
     // ---------------------------------------------------------------- キーボード
     KnownDevice {
         vid: 0x1CA6,
@@ -423,6 +503,9 @@ pub fn match_device(
 ) -> Option<&'static KnownDevice> {
     KNOWN.iter().find(|k| {
         k.vid == vid
+            // GameSir GIP and transition devices use dedicated matching with a
+            // USB product-name guard for shared PIDs.
+            && k.vid != GAMESIR_VID
             && k.pid == pid
             && k.vid != 0xFFFF
             && k.usage_page.is_none_or(|p| p == usage_page)

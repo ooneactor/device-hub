@@ -15,6 +15,7 @@ enum DeviceArt {
     Keyboard,
     Dac,
     AirConditioner,
+    Gamepad,
     Other,
 }
 
@@ -26,6 +27,8 @@ fn device_art_kind(this: &Shell, d: &DeviceInfo) -> DeviceArt {
             DeviceArt::Mouse
         } else if caps.keyboard.is_some() {
             DeviceArt::Keyboard
+        } else if caps.gamepad.is_some() {
+            DeviceArt::Gamepad
         } else if caps.peq.is_some() {
             DeviceArt::Dac
         } else if caps.climate.is_some() {
@@ -38,6 +41,7 @@ fn device_art_kind(this: &Shell, d: &DeviceInfo) -> DeviceArt {
             DeviceKind::Mouse => DeviceArt::Mouse,
             DeviceKind::Keyboard => DeviceArt::Keyboard,
             DeviceKind::AirConditioner => DeviceArt::AirConditioner,
+            DeviceKind::Gamepad => DeviceArt::Gamepad,
             DeviceKind::Other => DeviceArt::Other,
         }
     }
@@ -93,6 +97,7 @@ fn graphite_device_art(kind: DeviceArt, color: Hsla) -> impl IntoElement {
         DeviceArt::Keyboard => (124., 53.),
         DeviceArt::Dac => (120., 80.),
         DeviceArt::AirConditioner => (124., 76.),
+        DeviceArt::Gamepad => (108., 64.),
         DeviceArt::Other => (90., 90.),
     };
     canvas(
@@ -102,6 +107,27 @@ fn graphite_device_art(kind: DeviceArt, color: Hsla) -> impl IntoElement {
             let bh = f32::from(bounds.size.height);
             let at = |x: f32, y: f32| bounds.origin + point(px(bw * x), px(bh * y));
             match kind {
+                DeviceArt::Gamepad => {
+                    let mut outline = PathBuilder::stroke(px(1.4));
+                    outline.move_to(at(0.25, 0.16));
+                    outline.line_to(at(0.75, 0.16));
+                    outline.cubic_bezier_to(at(0.96, 0.88), at(0.91, 0.16), at(1.04, 0.88));
+                    outline.cubic_bezier_to(at(0.65, 0.62), at(0.87, 1.05), at(0.75, 0.62));
+                    outline.line_to(at(0.35, 0.62));
+                    outline.cubic_bezier_to(at(0.04, 0.88), at(0.25, 0.62), at(0.13, 1.05));
+                    outline.cubic_bezier_to(at(0.25, 0.16), at(-0.04, 0.88), at(0.09, 0.16));
+                    outline.close();
+                    let mut detail = PathBuilder::stroke(px(1.4));
+                    detail.move_to(at(0.20, 0.41));
+                    detail.line_to(at(0.36, 0.41));
+                    detail.move_to(at(0.28, 0.28));
+                    detail.line_to(at(0.28, 0.54));
+                    for (x,y) in [(0.68, 0.41), (0.78, 0.55), (0.88, 0.41), (0.78, 0.27)] {
+                        circle_path(&mut detail, &at, x, y, 0.023);
+                    }
+                    paint(window, outline, color);
+                    paint(window, detail, color);
+                }
                 DeviceArt::Mouse => {
                     let m = |x: f32, y: f32| at(x / 74., y / 118.);
                     let mut outer = PathBuilder::stroke(px(1.3));
@@ -304,6 +330,7 @@ impl Shell {
             DeviceKind::Mouse => "mouse",
             DeviceKind::Keyboard => "keyboard",
             DeviceKind::AirConditioner => "air-vent",
+            DeviceKind::Gamepad => "gamepad-2",
             DeviceKind::Other if d.driver == DriverKind::Walkplay => "headphones",
             DeviceKind::Other => "usb",
         };
@@ -333,6 +360,7 @@ impl Shell {
                 DeviceArt::Keyboard => "キーボード",
                 DeviceArt::Dac => "USB DAC",
                 DeviceArt::AirConditioner => "エアコン",
+                DeviceArt::Gamepad => "ゲームパッド",
                 DeviceArt::Other => "デバイス",
             };
             let meta = d

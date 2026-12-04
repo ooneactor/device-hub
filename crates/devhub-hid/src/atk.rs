@@ -429,6 +429,7 @@ impl AtkDriver {
             Media(_) => return Err(HubError::Unsupported("media button")),
             ProfileCycle => return Err(HubError::Unsupported("profile cycle")),
             ScrollModeToggle => return Err(HubError::Unsupported("scroll-mode toggle")),
+            Default | Gamepad(_) => return Err(HubError::Unsupported("gamepad action")),
             Unsupported { .. } => return Err(HubError::Unsupported("raw action")),
         })
     }
@@ -550,6 +551,7 @@ fn build_caps() -> Capabilities {
             live_buttons: vec![],
             adaptive_dpi: None,
         }),
+        gamepad: None,
         keyboard: None,
         lighting: vec![],
         battery: true,
@@ -691,6 +693,7 @@ impl DeviceDriver for AtkDriver {
                 macros: vec![],
                 adaptive: None,
             }),
+            gamepad: None,
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,

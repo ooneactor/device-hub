@@ -824,6 +824,7 @@ impl MfDongleDriver {
             PollingCycle => (rec(7, 0, 0), None),
             ProfileCycle => return Err(HubError::Unsupported("profile cycle (dongle)")),
             ScrollModeToggle => return Err(HubError::Unsupported("scroll-mode toggle")),
+            Default | Gamepad(_) => return Err(HubError::Unsupported("gamepad action")),
             Unsupported { .. } => return Err(HubError::Unsupported("raw action")),
         })
     }
@@ -1392,6 +1393,7 @@ fn build_caps(info: &DeviceInfo, m: &R8Model) -> Capabilities {
                 mouse_events: true,
             }),
         }),
+        gamepad: None,
         keyboard: None,
         lighting: vec![],
         battery: true,
@@ -1473,6 +1475,7 @@ impl DeviceDriver for MfDongleDriver {
                         macros: vec![],
                         adaptive: None,
                     }),
+                    gamepad: None,
                     keyboard: None,
                     lighting: BTreeMap::new(),
                     peq: None,
@@ -1711,6 +1714,7 @@ impl DeviceDriver for MfDongleDriver {
                 macros,
                 adaptive: None,
             }),
+            gamepad: None,
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,
