@@ -4,6 +4,7 @@ pub mod advanced;
 pub mod audio;
 pub mod auto;
 pub mod calibrate;
+pub mod climate;
 pub mod device;
 pub mod generic;
 pub mod home;

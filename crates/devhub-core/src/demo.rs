@@ -44,6 +44,7 @@ impl DemoHub {
             Arc::new(DemoDriver::dac()),
             Arc::new(DemoDriver::lamzu()),
             Arc::new(DemoDriver::logitech_g502x()),
+            Arc::new(DemoDriver::eolia()),
         ];
         drivers.shrink_to_fit();
         Self {
@@ -301,6 +302,40 @@ impl DemoDriver {
             state: Mutex::new(dac_state(&caps)),
             saved: Mutex::new(Default::default()),
             factory: dac_state(&caps),
+            caps,
+            born: Instant::now(),
+        }
+    }
+
+    /// Panasonic エオリア CS-EX253D-W (ECHONET Lite) デモ。
+    fn eolia() -> Self {
+        let caps = crate::eolia::build_caps_from_maps(
+            crate::eolia::CS_EX253D_GETMAP,
+            crate::eolia::CS_EX253D_SETMAP,
+        );
+        let state = eolia_state(&caps);
+        Self {
+            info: DeviceInfo {
+                id: DeviceId("demo:eolia-cs-ex253d".into()),
+                kind: DeviceKind::AirConditioner,
+                name: "Panasonic エオリア (CS-EX253D-W)".into(),
+                vendor: "Panasonic".into(),
+                model: "eolia-echonet".into(),
+                vid: 0,
+                pid: 0,
+                transport: Transport::Network,
+                firmware: Some("ECHONET Rel.I".into()),
+                dongle_firmware: None,
+                serial: Some("fe00000b0000013001e8c7cfc7ec060000".into()),
+                driver: DriverKind::Eolia,
+                battery: None,
+                supported: true,
+                asleep: false,
+                board_id: None,
+            },
+            state: Mutex::new(state.clone()),
+            saved: Mutex::new(Default::default()),
+            factory: state,
             caps,
             born: Instant::now(),
         }
@@ -883,6 +918,7 @@ pub fn mouse_caps(wireless: bool, magnetic: bool) -> Capabilities {
         lighting: vec![],
         battery: wireless,
         peq: None,
+        climate: None,
         firmware_feed: None,
     }
 }
@@ -972,6 +1008,7 @@ fn mouse_state(caps: &Capabilities) -> DeviceState {
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: None,
+        climate: None,
     }
 }
 
@@ -1256,6 +1293,7 @@ pub fn keyboard_caps() -> Capabilities {
         ],
         battery: false,
         peq: None,
+        climate: None,
         firmware_feed: None,
     }
 }
@@ -1439,6 +1477,7 @@ fn keyboard_state(caps: &Capabilities) -> DeviceState {
         }),
         lighting,
         peq: None,
+        climate: None,
     }
 }
 
@@ -1526,6 +1565,7 @@ fn dac_caps() -> Capabilities {
                 PeqFilter::HighPass,
             ],
         }),
+        climate: None,
         firmware_feed: None,
     }
 }
@@ -1565,6 +1605,7 @@ fn dac_state(caps: &Capabilities) -> DeviceState {
                 })
                 .collect(),
         ),
+        climate: None,
     }
 }
 
@@ -1632,6 +1673,7 @@ fn lamzu_state(caps: &Capabilities) -> DeviceState {
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: None,
+        climate: None,
     }
 }
 
@@ -1692,5 +1734,43 @@ fn logitech_g502x_state(caps: &Capabilities) -> DeviceState {
         keyboard: None,
         lighting: BTreeMap::new(),
         peq: None,
+        climate: None,
+    }
+}
+
+// ====================================================================== Panasonic エオリア (ECHONET Lite)
+
+fn eolia_state(caps: &Capabilities) -> DeviceState {
+    use crate::eolia::*;
+    let mut settings = BTreeMap::new();
+    for (id, v) in [
+        (SET_POWER, SettingValue::Bool(false)),
+        (SET_MODE, SettingValue::Choice(0x42)),
+        (SET_TEMP, SettingValue::Num(27.0)),
+        (SET_AIRFLOW, SettingValue::Choice(0x41)),
+        (SET_AUTO_DIR, SettingValue::Choice(0x43)),
+        (SET_VERTICAL_DIR, SettingValue::Choice(0x43)),
+        (SET_POWER_SAVING, SettingValue::Bool(false)),
+    ] {
+        if caps.setting(id).is_some() {
+            settings.insert(id.to_string(), v);
+        }
+    }
+    DeviceState {
+        profile: ProfileState::default(),
+        settings,
+        mouse: None,
+        keyboard: None,
+        lighting: BTreeMap::new(),
+        peq: None,
+        climate: Some(ClimateState {
+            indoor_temp_c: Some(20),
+            indoor_humidity_pct: Some(40),
+            outdoor_temp_c: None,
+            instant_power_w: None,
+            cumulative_energy_kwh: Some(3680.211),
+            fault_detected: Some(false),
+            fault_code: None,
+        }),
     }
 }

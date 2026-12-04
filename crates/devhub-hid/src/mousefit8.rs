@@ -1396,6 +1396,7 @@ fn build_caps(info: &DeviceInfo, m: &R8Model) -> Capabilities {
         lighting: vec![],
         battery: true,
         peq: None,
+        climate: None,
         firmware_feed: Some(FirmwareFeed::MouseFit {
             ui_folder: m.ui_folder.into(),
         }),
@@ -1475,6 +1476,7 @@ impl DeviceDriver for MfDongleDriver {
                     keyboard: None,
                     lighting: BTreeMap::new(),
                     peq: None,
+                    climate: None,
                 });
             }
         }
@@ -1712,6 +1714,7 @@ impl DeviceDriver for MfDongleDriver {
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,
+            climate: None,
         })
     }
 

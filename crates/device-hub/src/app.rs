@@ -51,6 +51,7 @@ pub enum Tab {
     Live,
     Macros,
     Audio,
+    Climate,
     Test,
     System,
 }
@@ -68,6 +69,7 @@ impl Tab {
             Tab::Live => "ライブ",
             Tab::Macros => "マクロ",
             Tab::Audio => "オーディオ",
+            Tab::Climate => "空調",
             Tab::Test => "テスト",
             Tab::System => "一般",
         }
@@ -84,6 +86,7 @@ impl Tab {
             Tab::Live => "zap",
             Tab::Macros => "list-video",
             Tab::Audio => "volume-2",
+            Tab::Climate => "thermometer",
             Tab::Test => "flask-conical",
             Tab::System => "settings-2",
         }
@@ -97,6 +100,7 @@ pub fn tab_of_section(section: &str, keyboard: bool) -> Tab {
         PERFORMANCE | SENSOR | CLICK | MAGNETIC | POWER if !keyboard => Tab::Performance,
         LIGHTING => Tab::Lighting,
         AUDIO => Tab::Audio,
+        CLIMATE => Tab::Climate,
         _ => Tab::System,
     }
 }
@@ -171,6 +175,18 @@ pub fn tabs_for(caps: &Capabilities) -> Vec<Tab> {
             .any(|a| tab_of_section(&a.section, kb) == Tab::Audio)
     {
         v.push(Tab::Audio);
+    }
+    if caps.climate.is_some()
+        || caps
+            .settings
+            .iter()
+            .any(|s| tab_of_section(&s.section, kb) == Tab::Climate)
+        || caps
+            .actions
+            .iter()
+            .any(|a| tab_of_section(&a.section, kb) == Tab::Climate)
+    {
+        v.push(Tab::Climate);
     }
     if caps.mouse.is_some() || caps.keyboard.is_some() {
         v.push(Tab::Test);
@@ -484,8 +500,9 @@ impl Shell {
         theme::set_motion(prefs.motion);
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
-        let (backend, _) = crate::store::connect_backend();
-        let mut hub = Hub::new(backend, tx);
+        let (backend, eolia_ctrl, _) =
+            crate::store::connect_backend_with_eolia(prefs.eolia.to_hid_config());
+        let mut hub = Hub::with_eolia(backend, eolia_ctrl, tx);
         hub.fw_enabled = prefs.fw_check;
         hub.fw_native = prefs.fw_native_notify;
         hub.scan();
@@ -524,6 +541,7 @@ impl Shell {
                         this.hub.scan();
                         if ticks.is_multiple_of(15) {
                             this.hub.poll_battery();
+                            this.hub.poll_climate();
                         }
                         this.mem_tick();
                         if ticks >= 3 {
@@ -1959,6 +1977,7 @@ impl Shell {
         let icon = match d.kind {
             DeviceKind::Mouse => "mouse",
             DeviceKind::Keyboard => "keyboard",
+            DeviceKind::AirConditioner => "air-vent",
             DeviceKind::Other if d.driver == DriverKind::Walkplay => "headphones",
             DeviceKind::Other => "usb",
         };
@@ -1971,6 +1990,7 @@ impl Shell {
                 Transport::Wired => "有線".to_string(),
                 Transport::Wireless24G => "2.4GHz".to_string(),
                 Transport::Bluetooth => "Bluetooth".to_string(),
+                Transport::Network => "LAN".to_string(),
                 Transport::Unknown => "接続中".to_string(),
             }
         };

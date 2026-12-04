@@ -891,6 +891,7 @@ impl DeviceDriver for LamzuDriver {
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,
+            climate: None,
         })
     }
 

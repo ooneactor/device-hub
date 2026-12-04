@@ -208,6 +208,7 @@ impl Session {
 pub struct Hub {
     pub backend: Arc<dyn HubBackend>,
     pub demo: bool,
+    pub eolia_ctrl: Option<devhub_hid::EoliaControl>,
     pub devices: Vec<DeviceInfo>,
     pub sessions: HashMap<DeviceId, Session>,
     /// 初回の scan が返ったか。
@@ -230,18 +231,34 @@ pub struct Hub {
 
 /// 実機バックエンドを開く。`DEVHUB_DEMO=1` か、実機が開けなければデモ。
 pub fn connect_backend() -> (Arc<dyn HubBackend>, bool) {
+    let (b, _, demo) = connect_backend_with_eolia(devhub_hid::eolia::EoliaConfig::default());
+    (b, demo)
+}
+
+/// Eolia (ECHONET Lite) 設定を渡して実機バックエンドを開く。
+pub fn connect_backend_with_eolia(
+    eolia_cfg: devhub_hid::eolia::EoliaConfig,
+) -> (Arc<dyn HubBackend>, Option<devhub_hid::EoliaControl>, bool) {
     let force_demo = std::env::var_os("DEVHUB_DEMO").is_some();
     if !force_demo {
-        match devhub_hid::connect() {
-            Ok(b) => return (b, false),
+        match devhub_hid::connect_with_eolia(eolia_cfg) {
+            Ok((b, ctrl)) => return (b, Some(ctrl), false),
             Err(e) => eprintln!("[devhub] HID を開けませんでした ({e}) — デモで起動します"),
         }
     }
-    (Arc::new(devhub_core::demo::DemoHub::new()), true)
+    (Arc::new(devhub_core::demo::DemoHub::new()), None, true)
 }
 
 impl Hub {
     pub fn new(backend: Arc<dyn HubBackend>, out: UnboundedSender<Msg>) -> Self {
+        Self::with_eolia(backend, None, out)
+    }
+
+    pub fn with_eolia(
+        backend: Arc<dyn HubBackend>,
+        eolia_ctrl: Option<devhub_hid::EoliaControl>,
+        out: UnboundedSender<Msg>,
+    ) -> Self {
         let demo = backend.is_demo();
         let tx = out.clone();
         backend.watch(Box::new(move |ev| {
@@ -250,6 +267,7 @@ impl Hub {
         Self {
             backend,
             demo,
+            eolia_ctrl,
             devices: vec![],
             sessions: HashMap::new(),
             scanned: false,
@@ -266,16 +284,56 @@ impl Hub {
 
     /// 実機が 1 台も無いとき、デモに切り替える (設定画面のボタン)。
     pub fn switch_backend(&mut self, backend: Arc<dyn HubBackend>) {
+        self.switch_backend_with_eolia(backend, None);
+    }
+
+    /// Eolia 制御ハンドル付きでバックエンドを切り替える。
+    pub fn switch_backend_with_eolia(
+        &mut self,
+        backend: Arc<dyn HubBackend>,
+        eolia_ctrl: Option<devhub_hid::EoliaControl>,
+    ) {
         self.sessions.clear();
         self.devices.clear();
         self.demo = backend.is_demo();
         self.backend = backend;
+        self.eolia_ctrl = eolia_ctrl;
         self.scanned = false;
         let tx = self.out.clone();
         self.backend.watch(Box::new(move |ev| {
             let _ = tx.unbounded_send(Msg::Event(ev));
         }));
         self.scan();
+    }
+
+    /// Eolia (ECHONET Lite) の探索設定を実機バックエンドへ即時反映する。
+    pub fn update_eolia_config(&self, cfg: devhub_hid::eolia::EoliaConfig) {
+        if let Some(ctrl) = &self.eolia_ctrl {
+            ctrl.update_config(cfg);
+        }
+    }
+
+    /// Eolia (ECHONET Lite) のマルチキャスト再探索を即時起動する。
+    pub fn trigger_eolia_refresh(&self) {
+        if let Some(ctrl) = &self.eolia_ctrl {
+            ctrl.trigger_refresh();
+        }
+    }
+
+    /// Eolia (ECHONET Lite) の直近の探索エラー (ポート競合等) を返す。
+    pub fn eolia_error(&self) -> Option<String> {
+        self.eolia_ctrl.as_ref().and_then(|c| c.last_error())
+    }
+
+    /// 空調セッションのセンサー値・運転状態を裏で定期更新する (書き込み待ち中はスキップ)。
+    pub fn poll_climate(&mut self) {
+        for s in self.sessions.values_mut() {
+            let has_climate = s.caps.as_ref().is_some_and(|c| c.climate.is_some());
+            if s.ready() && has_climate && s.pending == 0 {
+                s.read_notify = false;
+                send_read(s);
+            }
+        }
     }
 
     /// 裏スレッドで列挙する (多重起動しない)。
@@ -741,13 +799,17 @@ impl Hub {
                 None
             }
             Msg::ReadFailed { id, err } => {
+                let mut notify = true;
                 if let Some(s) = self.sessions.get_mut(&id) {
-                    s.read_notify = false;
+                    let was_notify = std::mem::take(&mut s.read_notify);
                     if s.state.is_none() {
                         s.status = Status::Failed(err.clone());
+                    } else if !was_notify && s.caps.as_ref().is_some_and(|c| c.climate.is_some()) {
+                        // 裏の定期ポーリング失敗では 30 秒ごとにトーストを連打しない。
+                        notify = false;
                     }
                 }
-                Some((format!("読み込みに失敗: {err}"), true))
+                notify.then(|| (format!("読み込みに失敗: {err}"), true))
             }
             Msg::DirectDrive { id, err } => {
                 let s = self.sessions.get_mut(&id)?;
@@ -1375,13 +1437,27 @@ pub fn apply_local(s: &mut DeviceState, change: &Change) {
 /// 元に戻す / やり直し、プリセットの適用、ファイルからの読み込みで共用する。
 pub fn diff_changes(caps: &Capabilities, cur: &DeviceState, target: &DeviceState) -> Vec<Change> {
     let mut out: Vec<Change> = vec![];
+    let mut deferred_power_off: Option<Change> = None;
     for (id, v) in &target.settings {
         if caps.setting(id).is_some() && cur.settings.get(id) != Some(v) {
-            out.push(Change::Setting {
+            let ch = Change::Setting {
                 id: id.clone(),
                 value: v.clone(),
-            });
+            };
+            // 空調電源 ON は他の設定 (設定温度等) より先に送り、電源 OFF は最後に送る。
+            if caps.climate.is_some() && id == devhub_core::eolia::SET_POWER {
+                if v.as_bool() {
+                    out.insert(0, ch);
+                } else {
+                    deferred_power_off = Some(ch);
+                }
+            } else {
+                out.push(ch);
+            }
         }
+    }
+    if let Some(ch) = deferred_power_off {
+        out.push(ch);
     }
     if let (Some(t), Some(c), Some(mc)) = (&target.mouse, &cur.mouse, &caps.mouse) {
         if (t.stages != c.stages || t.active_stage != c.active_stage)
@@ -1578,6 +1654,9 @@ pub fn state_compatible(caps: &Capabilities, st: &DeviceState) -> Result<Option<
             Some(_) => return Err("EQ のバンド数が合いません".into()),
             None => return Err("EQ 対応デバイスの設定ファイルです".into()),
         }
+    }
+    if st.climate.is_some() && caps.climate.is_none() {
+        return Err("空調機器向けの設定ファイルです".into());
     }
     // そのままでは使えない項目を数える (diff_changes が実際に落とす分)。
     let mut ignored = 0usize;
@@ -2004,5 +2083,50 @@ mod worker_queue_tests {
             filter: PeqFilter::Peak,
         }]);
         assert!(state_compatible(&caps, &peq).is_err());
+        // 空調非対応デバイスへ空調データ → 適用不可。
+        let mut climate = st.clone();
+        climate.climate = Some(ClimateState::default());
+        assert!(state_compatible(&caps, &climate).is_err());
+    }
+
+    #[test]
+    fn diff_changes_orders_climate_power_on_first_and_power_off_last() {
+        let caps = devhub_core::eolia::build_caps_from_maps(
+            devhub_core::eolia::CS_EX253D_GETMAP,
+            devhub_core::eolia::CS_EX253D_SETMAP,
+        );
+        let mk = |power: bool, temp: f32| DeviceState {
+            profile: ProfileState::default(),
+            settings: [
+                (
+                    devhub_core::eolia::SET_POWER.into(),
+                    SettingValue::Bool(power),
+                ),
+                (
+                    devhub_core::eolia::SET_TEMP.into(),
+                    SettingValue::Num(temp),
+                ),
+            ]
+            .into(),
+            mouse: None,
+            keyboard: None,
+            lighting: std::collections::BTreeMap::new(),
+            peq: None,
+            climate: Some(ClimateState::default()),
+        };
+
+        // OFF -> ON + 温度変更: 電源 ON が先頭
+        let on_changes = diff_changes(&caps, &mk(false, 27.0), &mk(true, 25.0));
+        assert!(matches!(
+            on_changes.first(),
+            Some(Change::Setting { id, value: SettingValue::Bool(true) }) if id == devhub_core::eolia::SET_POWER
+        ));
+
+        // ON -> OFF + 温度変更: 電源 OFF が末尾
+        let off_changes = diff_changes(&caps, &mk(true, 25.0), &mk(false, 27.0));
+        assert!(matches!(
+            off_changes.last(),
+            Some(Change::Setting { id, value: SettingValue::Bool(false) }) if id == devhub_core::eolia::SET_POWER
+        ));
     }
 }

@@ -19,8 +19,11 @@ $logiprobe = Join-Path $root 'target/release/examples/logiprobe.exe'
 if (Test-Path -LiteralPath $logiprobe) {
     Copy-Item -LiteralPath $logiprobe -Destination $OutputDirectory
 }
+$eoliaprobe = Join-Path $root 'target/release/examples/eoliaprobe.exe'
+Copy-Item -LiteralPath $eoliaprobe -Destination $OutputDirectory
 Copy-Item -LiteralPath (Join-Path $root 'scripts/enable-resident.ps1') -Destination $OutputDirectory
 Copy-Item -LiteralPath (Join-Path $root 'docs/LOGITECH_G502X_GUIDE.md') -Destination $OutputDirectory
+Copy-Item -LiteralPath (Join-Path $root 'docs/EOLIA_GUIDE.md') -Destination $OutputDirectory
 
 foreach ($destination in $OutputDirectory, $plugin) {
     Copy-Item -LiteralPath (Join-Path $root 'docs/QUICKSTART_JA.md') -Destination $destination

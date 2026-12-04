@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex};
 /// ATK 系ドライバ。診断 example (atkread) からも使うので公開。
 #[doc(hidden)]
 pub mod atk;
+/// Panasonic エオリア (ECHONET Lite UDP 3610) ドライバ。診断 example (eoliaprobe) からも使う。
+#[doc(hidden)]
+pub mod eolia;
 #[doc(hidden)]
 pub mod lamzu;
 /// Logicool / Logitech HID++ 2.0 ドライバ。診断 example (logiprobe) からも使う。
@@ -34,10 +37,46 @@ pub mod transport;
 mod walkplay;
 mod xsyd;
 
+/// 実機バックエンドから Eolia (ECHONET Lite) 探索設定を動的に更新するハンドル。
+#[derive(Clone)]
+pub struct EoliaControl {
+    manager: Arc<eolia::EoliaManager>,
+}
+
+impl EoliaControl {
+    pub fn update_config(&self, config: eolia::EoliaConfig) {
+        self.manager.update_config(config);
+    }
+
+    pub fn trigger_refresh(&self) {
+        self.manager.trigger_refresh();
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.manager.last_error()
+    }
+}
+
 /// 実機バックエンドの入口。HID が開けなければ Err (UI はデモへ落ちる)。
+/// OBS プラグインや HID 診断ツールが UDP 3610 を占有しないよう、既定の Eolia 探索は OFF とする。
 pub fn connect() -> HubResult<Arc<dyn HubBackend>> {
+    connect_with_eolia(eolia::EoliaConfig {
+        enabled: false,
+        ..eolia::EoliaConfig::default()
+    })
+    .map(|(b, _)| b)
+}
+
+/// Eolia (ECHONET Lite) の探索設定を指定して実機バックエンドを開く。
+pub fn connect_with_eolia(
+    eolia_cfg: eolia::EoliaConfig,
+) -> HubResult<(Arc<dyn HubBackend>, EoliaControl)> {
     let api = transport::open()?;
-    Ok(Arc::new(RealHub {
+    let eolia = Arc::new(eolia::EoliaManager::new(eolia_cfg));
+    let ctrl = EoliaControl {
+        manager: eolia.clone(),
+    };
+    let hub = Arc::new(RealHub {
         api: Mutex::new(api),
         paths: Mutex::new(HashMap::new()),
         drivers: Mutex::new(HashMap::new()),
@@ -45,7 +84,9 @@ pub fn connect() -> HubResult<Arc<dyn HubBackend>> {
         names: Mutex::new(HashMap::new()),
         watcher: Mutex::new(None),
         detected: Arc::new(Mutex::new(HashMap::new())),
-    }))
+        eolia,
+    });
+    Ok((hub, ctrl))
 }
 
 /// ドライバ種別ごとの実装が済んでいるか。
@@ -57,6 +98,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Atk => true,
         DriverKind::Lamzu => true,
         DriverKind::Logitech => true,
+        DriverKind::Eolia => true,
         DriverKind::Unsupported => false,
     }
 }
@@ -78,6 +120,8 @@ pub struct RealHub {
     detected: Arc<Mutex<HashMap<String, (String, String)>>>,
     /// `watch` で登録された通知窓口 (ドライバへ渡す)。
     watcher: Mutex<Option<Watcher>>,
+    /// Panasonic エオリア (ECHONET Lite UDP 3610) 探索・ドライバ管理。
+    eolia: Arc<eolia::EoliaManager>,
 }
 
 /// ドライバへ渡すイベント窓口。
@@ -145,17 +189,27 @@ impl HubBackend for RealHub {
                 board_id: None,
             });
         }
+        let eolia_devs = self.eolia.scan_nonblocking();
+        out.extend(eolia_devs.iter().cloned());
         // 抜かれた/差し直されたデバイスのキャッシュは死んだハンドル — パスが
-        // 前回と一致するものだけ残し、他は捨てて次回 driver() で開き直す。
+        // 前回と一致する HID デバイス、および検出中の Eolia デバイスだけ残す。
         self.drivers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|id, _| paths.get(id).is_some() && prev_paths.get(id) == paths.get(id));
+            .retain(|id, _| {
+                if id.starts_with("eolia:") {
+                    eolia_devs.iter().any(|d| d.id.0 == *id)
+                } else {
+                    paths.get(id).is_some() && prev_paths.get(id) == paths.get(id)
+                }
+            });
         Ok(out)
     }
 
     fn watch(&self, cb: Box<dyn Fn(HubEvent) + Send + Sync>) {
-        *self.watcher.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::from(cb));
+        let w: Watcher = Arc::from(cb);
+        self.eolia.set_watcher(Some(w.clone()));
+        *self.watcher.lock().unwrap_or_else(|p| p.into_inner()) = Some(w);
     }
 
     fn driver(&self, id: &DeviceId) -> HubResult<Arc<dyn DeviceDriver>> {
@@ -183,6 +237,14 @@ impl HubBackend for RealHub {
             .get(&id.0)
         {
             return Ok(d.clone());
+        }
+        if eolia::EoliaManager::is_eolia_id(id) {
+            let drv = self.eolia.open_driver(id)?;
+            self.drivers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(id.0.clone(), drv.clone());
+            return Ok(drv);
         }
         let (vid, pid) = parse_id(id).ok_or_else(|| HubError::NotFound(id.clone()))?;
         let spec = known_spec(vid, pid).ok_or_else(|| HubError::NotFound(id.clone()))?;
@@ -293,6 +355,9 @@ impl RealHub {
             DriverKind::Lamzu => Arc::new(lamzu::open(dev, info, events)?),
             DriverKind::Logitech => {
                 Arc::new(logitech::open(dev, info, events, self.detected.clone())?)
+            }
+            DriverKind::Eolia => {
+                return Err(HubError::Invalid("Eolia はネットワーク経由で開かれます".into()))
             }
             DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))

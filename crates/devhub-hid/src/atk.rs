@@ -554,6 +554,7 @@ fn build_caps() -> Capabilities {
         lighting: vec![],
         battery: true,
         peq: None,
+        climate: None,
         firmware_feed: None,
     }
 }
@@ -693,6 +694,7 @@ impl DeviceDriver for AtkDriver {
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,
+            climate: None,
         })
     }
 

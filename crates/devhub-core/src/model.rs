@@ -46,6 +46,8 @@ pub enum DeviceKind {
     Keyboard,
     /// レシーバー単体など。
     Other,
+    /// エアコン等の空調機器 (ECHONET Lite 等)。
+    AirConditioner,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,8 @@ pub enum Transport {
     Wireless24G,
     Bluetooth,
     Unknown,
+    /// ローカルネットワーク (ECHONET Lite UDP 等)。
+    Network,
 }
 
 /// プロトコルドライバの種別 (devhub-hid 内の実装モジュールと 1:1)。
@@ -76,6 +80,8 @@ pub enum DriverKind {
     Logitech,
     /// 未割り当て (検出だけできる)。
     Unsupported,
+    /// Panasonic エオリア エアコン (ECHONET Lite UDP 3610)。
+    Eolia,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -228,6 +234,8 @@ pub mod section {
     pub const CONNECTION: &str = "connection";
     /// USB DAC 系のオーディオ設定 (EQ・フィルター・バランス等)。
     pub const AUDIO: &str = "audio";
+    /// 空調・エアコン設定 (運転 ON/OFF・運転モード・設定温度・風量・風向・節電等)。
+    pub const CLIMATE: &str = "climate";
     /// それ以外 (リセット・ファームウェア等)。
     pub const SYSTEM: &str = "system";
 }
@@ -1127,6 +1135,48 @@ pub struct PeqCaps {
     pub filters: Vec<PeqFilter>,
 }
 
+// ====================================================================== 空調 (エアコン等)
+
+/// 空調機器 (エアコン等) の機能宣言。
+/// UI はこの caps を見てセンサー表示や空調タブを出し分ける (デバイス名・ドライバ名では分岐しない)。
+/// 書き込み可能な制御項目 (電源・運転モード・設定温度・風量等) は `Capabilities::settings`
+/// (`section::CLIMATE`) で宣言する。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClimateCaps {
+    /// 室内温度センサー (`0xBB` 等) を取得できるか。
+    pub indoor_temp: bool,
+    /// 室内相対湿度センサー (`0xBA` 等) を取得できるか。
+    pub indoor_humidity: bool,
+    /// 外気温度センサー (`0xBE` 等) を取得できるか。
+    pub outdoor_temp: bool,
+    /// 瞬時消費電力 (`0x84` 等) を取得できるか。
+    pub instant_power_w: bool,
+    /// 積算消費電力量 (`0x85` 等) を取得できるか。
+    pub cumulative_energy_kwh: bool,
+    /// 異常状態 (`0x88` / `0x89` 等) を取得できるか。
+    pub fault_status: bool,
+}
+
+/// 空調機器の読み取り専用テレメトリ (センサー計測値・異常状態)。
+/// 制御設定 (電源・運転モード・設定温度・風量等) は `DeviceState::settings` に格納する。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClimateState {
+    /// 室内温度 (°C)。計測不能 (`0x7E`) や未取得時は None。
+    pub indoor_temp_c: Option<i8>,
+    /// 室内相対湿度 (%)。計測不能 (`0xFD`) や未取得時は None。
+    pub indoor_humidity_pct: Option<u8>,
+    /// 外気温度 (°C)。停止中などで計測不能 (`0x7E`) のときは None。
+    pub outdoor_temp_c: Option<i8>,
+    /// 瞬時消費電力 (W)。非対応・未取得時は None。
+    pub instant_power_w: Option<u16>,
+    /// 積算消費電力量 (kWh)。非対応・未取得時は None。
+    pub cumulative_energy_kwh: Option<f64>,
+    /// 異常発生フラグ (`true` = 異常あり, `false` = 正常)。未取得時は None。
+    pub fault_detected: Option<bool>,
+    /// 異常内容コード (生値)。異常なしまたは未取得時は None。
+    pub fault_code: Option<u16>,
+}
+
 // ====================================================================== 全体
 
 /// デバイスが持つ機能の全体像。
@@ -1143,6 +1193,8 @@ pub struct Capabilities {
     pub battery: bool,
     /// パラメトリック EQ (USB DAC 等)。`DeviceState::peq` と `Change::Peq*` が対になる。
     pub peq: Option<PeqCaps>,
+    /// 空調機器 (エアコン等)。`DeviceState::climate` と `section::CLIMATE` 設定が対になる。
+    pub climate: Option<ClimateCaps>,
     /// 公式ファームウェアの配布元 (更新通知用)。無い機種は None。
     pub firmware_feed: Option<FirmwareFeed>,
 }
@@ -1172,6 +1224,7 @@ impl Capabilities {
             lighting: vec![],
             battery: false,
             peq: None,
+            climate: None,
             firmware_feed: None,
         }
     }
@@ -1193,6 +1246,9 @@ pub struct DeviceState {
     /// `PeqCaps::bands` と同じ並びのバンド。`Capabilities::peq` があるときだけ Some。
     #[serde(default)]
     pub peq: Option<Vec<PeqBand>>,
+    /// 空調テレメトリ (室内温度・湿度・消費電力等)。`Capabilities::climate` があるときだけ Some。
+    #[serde(default)]
+    pub climate: Option<ClimateState>,
 }
 
 /// UI → ドライバの細粒度な変更。ドライバは**これ 1 件分だけ**を書けばよい。

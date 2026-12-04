@@ -1561,6 +1561,7 @@ impl XsydDriver {
             }),
             lighting,
             peq: None,
+            climate: None,
         })
     }
 }
@@ -2215,6 +2216,7 @@ fn build_caps(xs: &XsydInfo) -> Capabilities {
             .collect(),
         battery: false,
         peq: None,
+        climate: None,
         firmware_feed: None, // caps() で info の vid/pid から入れ直す
     }
 }
@@ -2425,6 +2427,7 @@ impl DeviceDriver for XsydDriver {
             }),
             lighting,
             peq: None,
+            climate: None,
         })
     }
 

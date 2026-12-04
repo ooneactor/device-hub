@@ -64,6 +64,42 @@ pub struct Prefs {
     /// Windows 通知を出し済みのバージョン。
     #[serde(default)]
     pub app_update_notified: String,
+    /// Panasonic エオリア (ECHONET Lite UDP 3610) の接続・探索設定。
+    #[serde(default)]
+    pub eolia: EoliaPrefs,
+}
+
+/// Panasonic エオリア (ECHONET Lite) の探索・接続設定。
+/// IP 固定ではなく ECHONET Lite マルチキャスト探索 (224.0.23.0:3610) を既定とする。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EoliaPrefs {
+    /// LAN 上の ECHONET Lite エアコン自動探索を有効にする (既定 OFF = オプトイン)。
+    pub enabled: bool,
+    /// マルチキャスト探索の待機時間 (ms, 既定 1500)。
+    pub discovery_timeout_ms: u32,
+    /// 任意: マルチキャストが届かないサブネット向けの追加ユニキャスト探索先 IP (空 = マルチキャストのみ)。
+    pub fallback_ips: Vec<String>,
+}
+
+impl Default for EoliaPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            discovery_timeout_ms: 1500,
+            fallback_ips: Vec::new(),
+        }
+    }
+}
+
+impl EoliaPrefs {
+    pub fn to_hid_config(&self) -> devhub_hid::eolia::EoliaConfig {
+        devhub_hid::eolia::EoliaConfig {
+            enabled: self.enabled,
+            discovery_timeout_ms: self.discovery_timeout_ms,
+            fallback_ips: self.fallback_ips.clone(),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -189,6 +225,7 @@ impl Default for Prefs {
             app_update_check: true,
             app_update_last: 0,
             app_update_notified: String::new(),
+            eolia: EoliaPrefs::default(),
         }
     }
 }
@@ -220,5 +257,29 @@ impl Prefs {
 
     pub fn light(&self) -> bool {
         self.theme == "light"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_prefs_without_eolia_defaults_to_opt_in_disabled() {
+        let p: Prefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(!p.eolia.enabled);
+        assert_eq!(p.eolia.discovery_timeout_ms, 1500);
+        assert!(p.eolia.fallback_ips.is_empty());
+    }
+
+    #[test]
+    fn eolia_prefs_roundtrip_preserves_custom_settings() {
+        let mut p = Prefs::default();
+        p.eolia.enabled = true;
+        p.eolia.discovery_timeout_ms = 2500;
+        p.eolia.fallback_ips = vec!["192.168.11.6".into()];
+        let json = serde_json::to_string(&p).unwrap();
+        let restored: Prefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.eolia, p.eolia);
     }
 }

@@ -39,9 +39,17 @@ impl Shell {
             ui::body()
                 .pb(px(14.))
                 .child(kv("製品", format!("{} {}", info.vendor, info.name)))
-                .child(kv("VID:PID", format!("{:04X}:{:04X}", info.vid, info.pid)))
+                .child(if info.transport == Transport::Network {
+                    kv("通信方式", "ECHONET Lite (UDP 3610 / マルチキャスト探索)".into())
+                } else {
+                    kv("VID:PID", format!("{:04X}:{:04X}", info.vid, info.pid))
+                })
                 .child(kv(
-                    "ファームウェア",
+                    if info.transport == Transport::Network {
+                        "規格バージョン"
+                    } else {
+                        "ファームウェア"
+                    },
                     info.firmware.clone().unwrap_or_else(|| "-".into()),
                 ))
                 .when_some(info.dongle_firmware.clone(), |d, f| {
@@ -57,6 +65,7 @@ impl Shell {
                         DriverKind::Atk => "ATK HUB 互換".into(),
                         DriverKind::Lamzu => "LAMZU Aurora 互換".into(),
                         DriverKind::Logitech => "Logicool / Logitech HID++ 2.0 (G HUB 互換)".into(),
+                        DriverKind::Eolia => "Panasonic エオリア (ECHONET Lite UDP 3610)".into(),
                         DriverKind::Unsupported => "未対応".into(),
                     },
                 ))

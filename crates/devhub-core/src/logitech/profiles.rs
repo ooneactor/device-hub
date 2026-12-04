@@ -733,6 +733,7 @@ impl<T: HidppTransport> Session<T> {
                 keyboard: None,
                 lighting: BTreeMap::new(),
                 peq: None,
+                climate: None,
             });
         }
 
@@ -790,6 +791,7 @@ impl<T: HidppTransport> Session<T> {
             keyboard: None,
             lighting: BTreeMap::new(),
             peq: None,
+            climate: None,
         })
     }
 

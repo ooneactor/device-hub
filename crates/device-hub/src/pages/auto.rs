@@ -52,7 +52,15 @@ fn dev_list(shell: &Shell) -> Vec<(DeviceId, String)> {
     });
     devices
         .into_iter()
-        .filter(|d| d.supported)
+        .filter(|d| {
+            d.supported
+                && d.kind != devhub_core::DeviceKind::AirConditioner
+                && shell
+                    .hub
+                    .session(&d.id)
+                    .and_then(|s| s.caps.as_ref())
+                    .is_none_or(|c| c.climate.is_none())
+        })
         .map(|d| {
             let name = shell
                 .prefs

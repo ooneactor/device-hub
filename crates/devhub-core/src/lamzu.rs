@@ -298,6 +298,7 @@ pub fn caps(model: &LamzuModel, transport: Transport, sensor: u8) -> Capabilitie
         lighting: vec![],
         battery: true,
         peq: None,
+        climate: None,
         firmware_feed: None,
     }
 }

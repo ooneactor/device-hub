@@ -40,7 +40,8 @@ docs/FRONTEND.md        フロントエンドの構造
   + `xsyd.rs` (SU66 Max) + `atk.rs` (ATK HUB 系、report-8/EEPROM、CID/MID 機種確定)。
   v1 時代のコードは `legacy/`、解析用に取得した配布原本は Git 管理外（`.private-analysis/`）。
   検証用 example: `enum` (列挙) / `kbdiff` (SU66 差分読み出し) / `lite2e` (ライティング往復) / `tp55e2e` (TP55 EQ 往復)
-  / `atkprobe` (ATK 生 EEPROM) / `atkread` (ATK ドライバ経路の読み書き往復)。
+  / `atkprobe` (ATK 生 EEPROM) / `atkread` (ATK ドライバ経路の読み書き往復) / `logiprobe` (Logicool HID++ 2.0 診断)
+  / `eoliaprobe` (Panasonic エオリア ECHONET Lite 読み取り専用診断、docs/EOLIA_GUIDE.md)。
 - **mouse.fit 経路**: 有線 5219 もドングル 3854 も feature report を持たず
   report-8/EEPROM のみ → 全機種 `mousefit8.rs`。
 - 実機検証済 (2026-11-15): HTS Plus Pro 有線+無線 (全設定・DPI・ボタン・マクロ・ポーリング 125–8K・

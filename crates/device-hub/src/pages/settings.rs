@@ -1,10 +1,11 @@
 //! アプリ設定 (見た目・動作・バックエンド)。
 
-use crate::app::{PopItem, Shell};
+use crate::app::{Modal, PopItem, Shell};
 use crate::theme;
 use crate::ui::{self, Btn};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::rc::Rc;
 use std::sync::Arc;
 
 impl Shell {
@@ -197,8 +198,11 @@ impl Shell {
                                 this.hub
                                     .switch_backend(Arc::new(devhub_core::demo::DemoHub::new()));
                             } else {
-                                match devhub_hid::connect() {
-                                    Ok(b) => this.hub.switch_backend(b),
+                                match devhub_hid::connect_with_eolia(this.prefs.eolia.to_hid_config())
+                                {
+                                    Ok((b, ctrl)) => {
+                                        this.hub.switch_backend_with_eolia(b, Some(ctrl));
+                                    }
                                     Err(e) => {
                                         this.toast(format!("HID を開けません: {e}"), true, cx)
                                     }
@@ -212,7 +216,7 @@ impl Shell {
                 ))
                 .child(ui::row(
                     "再検索",
-                    Some("2 秒ごとに自動で検索しています"),
+                    Some("2 秒ごとに自動で検索しています (エアコンは ECHONET マルチキャスト再探索)"),
                     ui::button(
                         "rescan2",
                         "今すぐ検索",
@@ -220,12 +224,146 @@ impl Shell {
                         Btn::Glass,
                         cx,
                         |this, _, cx| {
+                            this.hub.trigger_eolia_refresh();
                             this.hub.scan();
                             cx.notify();
                         },
                     ),
                 )),
         );
+
+        let eolia_timeouts = [1000u32, 1500, 2500, 4000];
+        let cur_timeout_idx = eolia_timeouts
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, &ms)| ms.abs_diff(self.prefs.eolia.discovery_timeout_ms))
+            .map(|(i, _)| i)
+            .unwrap_or(1);
+        let timeout_help = format!(
+            "マルチキャスト応答の待機時間 (現在: {} ms)",
+            self.prefs.eolia.discovery_timeout_ms
+        );
+        let fallback_desc = if self.prefs.eolia.fallback_ips.is_empty() {
+            "未指定 (224.0.23.0:3610 マルチキャスト自動探索のみ)".to_string()
+        } else {
+            self.prefs.eolia.fallback_ips.join(", ")
+        };
+        let cur_fallback_str = self.prefs.eolia.fallback_ips.join(", ");
+        let eolia_err = self.hub.eolia_error();
+        let mut eolia_body = ui::body()
+            .pb(px(12.))
+            .child(ui::row_first(
+                "LAN 自動探索を有効にする",
+                Some("224.0.23.0:3610 のマルチキャストでエオリアを自動検出します (IP 固定不要・既定 OFF)"),
+                ui::toggle(
+                    "eolia-enabled",
+                    self.prefs.eolia.enabled,
+                    cx,
+                    |this, on, cx| {
+                        this.prefs.eolia.enabled = on;
+                        this.prefs.save();
+                        this.hub.update_eolia_config(this.prefs.eolia.to_hid_config());
+                        this.hub.scan();
+                        cx.notify();
+                    },
+                ),
+            ))
+            .child(ui::row(
+                "探索タイムアウト",
+                Some(&timeout_help),
+                ui::segmented(
+                    "eolia-timeout",
+                    &["1.0秒".into(), "1.5秒".into(), "2.5秒".into(), "4.0秒".into()],
+                    cur_timeout_idx,
+                    cx,
+                    move |this, i, cx| {
+                        this.prefs.eolia.discovery_timeout_ms = eolia_timeouts[i];
+                        this.prefs.save();
+                        this.hub.update_eolia_config(this.prefs.eolia.to_hid_config());
+                        cx.notify();
+                    },
+                )
+                .w(px(260.)),
+            ))
+            .child(ui::row(
+                "フォールバック IP (任意)",
+                Some(&fallback_desc),
+                ui::button(
+                    "eolia-fallback-edit",
+                    "編集",
+                    Some("pencil"),
+                    Btn::Glass,
+                    cx,
+                    move |this, w, cx| {
+                        this.modal = Some(Modal::Text {
+                            title: "フォールバック IP (カンマ区切り・空でマルチキャストのみ)".into(),
+                            on_ok: Rc::new(|this, v, _, cx| {
+                                let mut ips: Vec<String> = Vec::new();
+                                for raw in v
+                                    .split([',', '、', ' ', '\t', '\u{3000}'])
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    if raw.parse::<std::net::Ipv4Addr>().is_err() {
+                                        this.toast(
+                                            format!("IPv4 形式が不正です: {raw}"),
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if !ips.iter().any(|existing| existing == raw) {
+                                        ips.push(raw.to_string());
+                                    }
+                                }
+                                this.prefs.eolia.fallback_ips = ips;
+                                this.prefs.save();
+                                this.hub.update_eolia_config(this.prefs.eolia.to_hid_config());
+                                this.hub.scan();
+                                cx.notify();
+                            }),
+                        });
+                        this.input("modal", "", "例: 192.168.11.6 (通常は空で可)", w, cx);
+                        this.set_input("modal", &cur_fallback_str, w, cx);
+                        cx.notify();
+                    },
+                ),
+            ))
+            .child(ui::row(
+                "エアコンを再探索",
+                Some("識別番号 (0x83) で個体を識別し、再探索で最新の IP へ再接続します"),
+                ui::button(
+                    "eolia-rescan",
+                    "今すぐ探索",
+                    Some("refresh-cw"),
+                    Btn::Glass,
+                    cx,
+                    |this, _, cx| {
+                        this.hub.trigger_eolia_refresh();
+                        this.hub.scan();
+                        this.toast("LAN 上のエアコンを再探索しています", false, cx);
+                    },
+                ),
+            ));
+        if let Some(err) = eolia_err {
+            eolia_body = eolia_body.child(
+                div()
+                    .px(px(14.))
+                    .pb(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ui::chip("エラー", p.warn))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(p.warn)
+                            .child(err),
+                    ),
+            );
+        }
+        let eolia_card = ui::card_titled("ECHONET Lite (エアコン)", "wifi", None).child(eolia_body);
 
         let fw = ui::card_titled("ファームウェア更新", "download", None).child(
             ui::body()
@@ -404,6 +542,7 @@ impl Shell {
                     .child(ui::grid2(vec![
                         look.into_any_element(),
                         backend.into_any_element(),
+                        eolia_card.into_any_element(),
                         fw.into_any_element(),
                         resident_card.into_any_element(),
                         app_update.into_any_element(),

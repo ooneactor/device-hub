@@ -66,6 +66,7 @@ impl Shell {
                     Tab::Live => self.page_live(window, cx).into_any_element(),
                     Tab::Macros => self.page_macros(window, cx).into_any_element(),
                     Tab::Audio => self.page_audio(window, cx).into_any_element(),
+                    Tab::Climate => self.page_climate(window, cx).into_any_element(),
                     Tab::Test => self.page_test(window, cx).into_any_element(),
                     Tab::System => self.page_system(window, cx).into_any_element(),
                 };
@@ -116,6 +117,7 @@ impl Shell {
         let icon = match info.kind {
             DeviceKind::Mouse => "mouse",
             DeviceKind::Keyboard => "keyboard",
+            DeviceKind::AirConditioner => "air-vent",
             DeviceKind::Other if info.driver == DriverKind::Walkplay => "headphones",
             DeviceKind::Other => "usb",
         };
@@ -125,6 +127,7 @@ impl Shell {
                 Transport::Wired => "有線",
                 Transport::Wireless24G => "2.4GHz",
                 Transport::Bluetooth => "Bluetooth",
+                Transport::Network => "LAN (ECHONET Lite)",
                 Transport::Unknown => "接続方式不明",
             }
             .to_string(),

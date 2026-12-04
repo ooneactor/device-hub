@@ -14,6 +14,7 @@ enum DeviceArt {
     Mouse,
     Keyboard,
     Dac,
+    AirConditioner,
     Other,
 }
 
@@ -27,6 +28,8 @@ fn device_art_kind(this: &Shell, d: &DeviceInfo) -> DeviceArt {
             DeviceArt::Keyboard
         } else if caps.peq.is_some() {
             DeviceArt::Dac
+        } else if caps.climate.is_some() {
+            DeviceArt::AirConditioner
         } else {
             DeviceArt::Other
         }
@@ -34,6 +37,7 @@ fn device_art_kind(this: &Shell, d: &DeviceInfo) -> DeviceArt {
         match d.kind {
             DeviceKind::Mouse => DeviceArt::Mouse,
             DeviceKind::Keyboard => DeviceArt::Keyboard,
+            DeviceKind::AirConditioner => DeviceArt::AirConditioner,
             DeviceKind::Other => DeviceArt::Other,
         }
     }
@@ -88,6 +92,7 @@ fn graphite_device_art(kind: DeviceArt, color: Hsla) -> impl IntoElement {
         DeviceArt::Mouse => (74., 118.),
         DeviceArt::Keyboard => (124., 53.),
         DeviceArt::Dac => (120., 80.),
+        DeviceArt::AirConditioner => (124., 76.),
         DeviceArt::Other => (90., 90.),
     };
     canvas(
@@ -170,6 +175,26 @@ fn graphite_device_art(kind: DeviceArt, color: Hsla) -> impl IntoElement {
                     cable.line_to(d(108., 6.));
                     paint(window, cable, theme::alpha(color, 0.55));
                 }
+                DeviceArt::AirConditioner => {
+                    let a = |x: f32, y: f32| at(x / 124., y / 76.);
+                    let mut body = PathBuilder::stroke(px(1.3));
+                    rounded_rect_path(&mut body, &a, 8., 10., 108., 38., 8.);
+                    paint(window, body, theme::alpha(color, 0.9));
+
+                    let mut vent = PathBuilder::stroke(px(1.2));
+                    vent.move_to(a(18., 38.));
+                    vent.line_to(a(106., 38.));
+                    vent.move_to(a(24., 43.));
+                    vent.line_to(a(100., 43.));
+                    paint(window, vent, theme::alpha(color, 0.6));
+
+                    let mut flow = PathBuilder::stroke(px(1.1));
+                    for x in [34., 62., 90.] {
+                        flow.move_to(a(x, 54.));
+                        flow.cubic_bezier_to(a(x - 4., 68.), a(x + 4., 58.), a(x - 4., 64.));
+                    }
+                    paint(window, flow, theme::alpha(color, 0.45));
+                }
                 DeviceArt::Other => {
                     let o = |x: f32, y: f32| at(x / 90., y / 90.);
                     let mut body = PathBuilder::stroke(px(1.3));
@@ -241,6 +266,7 @@ impl Shell {
                                 .justify_center()
                                 .gap(px(8.))
                                 .child(ui::button("rescan", "再検索", Some("refresh-cw"), Btn::Glass, cx, |this, _, cx| {
+                                    this.hub.trigger_eolia_refresh();
                                     this.hub.scan();
                                     cx.notify();
                                 }))
@@ -277,6 +303,7 @@ impl Shell {
         let icon = match d.kind {
             DeviceKind::Mouse => "mouse",
             DeviceKind::Keyboard => "keyboard",
+            DeviceKind::AirConditioner => "air-vent",
             DeviceKind::Other if d.driver == DriverKind::Walkplay => "headphones",
             DeviceKind::Other => "usb",
         };
@@ -290,6 +317,7 @@ impl Shell {
                     Transport::Wired => "有線で接続中",
                     Transport::Wireless24G => "2.4GHz で接続中",
                     Transport::Bluetooth => "Bluetooth で接続中",
+                    Transport::Network => "LAN (ECHONET Lite) で接続中",
                     Transport::Unknown => "接続中",
                 }
                 .into(),
@@ -304,6 +332,7 @@ impl Shell {
                 DeviceArt::Mouse => "マウス",
                 DeviceArt::Keyboard => "キーボード",
                 DeviceArt::Dac => "USB DAC",
+                DeviceArt::AirConditioner => "エアコン",
                 DeviceArt::Other => "デバイス",
             };
             let meta = d
@@ -313,6 +342,7 @@ impl Shell {
                 .unwrap_or_else(|| d.vendor.clone());
             let power = match d.battery.and_then(|b| b.percent.map(|x| (x, b.charging))) {
                 Some((x, c)) => ui::battery_pill(x, c).into_any_element(),
+                None if d.transport == Transport::Network => ui::faint("LAN 接続").into_any_element(),
                 None => ui::faint("USB 給電").into_any_element(),
             };
             div()
@@ -454,7 +484,16 @@ impl Shell {
                         .child(ui::faint(status.0)),
                 )
                 .child(
-                    ui::faint(format!("{} · {:04X}:{:04X}", d.vendor, d.vid, d.pid)).pt(px(2.)),
+                    ui::faint(if d.transport == Transport::Network {
+                        format!(
+                            "{} · {}",
+                            d.vendor,
+                            d.firmware.as_deref().unwrap_or("ECHONET Lite")
+                        )
+                    } else {
+                        format!("{} · {:04X}:{:04X}", d.vendor, d.vid, d.pid)
+                    })
+                    .pt(px(2.)),
                 )
                 .into_any_element()
         };

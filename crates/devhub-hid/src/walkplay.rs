@@ -401,6 +401,7 @@ impl DeviceDriver for WalkplayDriver {
                     PeqFilter::HighPass,
                 ],
             }),
+            climate: None,
             firmware_feed: None,
         };
         *self.caps.lock().unwrap_or_else(|p| p.into_inner()) = Some(c.clone());
@@ -418,6 +419,7 @@ impl DeviceDriver for WalkplayDriver {
             keyboard: None,
             lighting: Default::default(),
             peq: None,
+            climate: None,
         };
         if let Ok(v) = self.query_u8(sub::FILTER_IDX, &[]) {
             self.set(
