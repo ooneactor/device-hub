@@ -1292,8 +1292,9 @@ mod tests {
         assert!(matches!(err, HubError::Disconnected));
     }
 
-    /// 実機エアコンに対し、運転 ON 状態で設定温度 (0xB3) のみ ±1°C 動かして即座に元へ戻す可逆試験。
-    /// 電源状態や運転モードには一切触れない。通常テストでは実行しない (`--ignored` で明示実行)。
+    /// 実機エアコンに対し、電源 ON → 設定温度 (0xB3) を ±1°C 動かして読み戻し検証 →
+    /// 元の設定温度と電源状態へ完全復元する可逆ラウンドトリップ試験。
+    /// 通常テストでは実行しない (`--ignored` で明示実行)。
     #[test]
     #[ignore]
     fn real_eolia_reversible_temp_roundtrip() {
@@ -1308,48 +1309,114 @@ mod tests {
         let core = EoliaCore::open(transport, dev.to_device_info(), dev.eoj).expect("open core");
 
         let before = core.read().expect("initial read");
-        let orig_power = before.settings.get(SET_POWER).cloned();
-        if orig_power != Some(SettingValue::Bool(true)) {
-            eprintln!(
-                "エアコンが停止中 (0x80=0x31) のため、実機 0xB3 反映テストをスキップします (CS-EX253D-W は停止中の 0xB3 変更が反映されません)"
-            );
-            return;
-        }
+        let orig_power = before
+            .settings
+            .get(SET_POWER)
+            .expect("0x80 power readable")
+            .as_bool();
         let orig_temp = before
             .settings
             .get(SET_TEMP)
             .expect("0xB3 set temperature readable")
             .as_num();
+        let orig_mode = before.settings.get(SET_MODE).cloned();
+        let orig_airflow = before.settings.get(SET_AIRFLOW).cloned();
+        eprintln!(
+            "  [before] power={orig_power} temp={orig_temp}°C mode={orig_mode:?} airflow={orig_airflow:?}"
+        );
+
         let target_temp = if orig_temp > TEMP_MIN_C as f32 {
             orig_temp - 1.0
         } else {
             orig_temp + 1.0
         };
 
-        struct RestoreGuard<'a>(&'a EoliaCore<UdpEchonetTransport>, f32);
+        struct RestoreGuard<'a> {
+            core: &'a EoliaCore<UdpEchonetTransport>,
+            orig_power: bool,
+            orig_temp: f32,
+        }
         impl Drop for RestoreGuard<'_> {
             fn drop(&mut self) {
-                let _ = self.0.apply(&Change::Setting {
+                // 先に元の設定温度へ戻し (運転 ON 中に反映させる)、その後で元の電源状態へ戻す
+                let _ = self.core.apply(&Change::Setting {
                     id: SET_TEMP.into(),
-                    value: SettingValue::Num(self.1),
+                    value: SettingValue::Num(self.orig_temp),
+                });
+                std::thread::sleep(Duration::from_millis(500));
+                let _ = self.core.apply(&Change::Setting {
+                    id: SET_POWER.into(),
+                    value: SettingValue::Bool(self.orig_power),
                 });
             }
         }
-        let guard = RestoreGuard(&core, orig_temp);
+        let guard = RestoreGuard {
+            core: &core,
+            orig_power,
+            orig_temp,
+        };
 
+        // 1. 停止中なら一時的に電源 ON
+        if !orig_power {
+            core.apply(&Change::Setting {
+                id: SET_POWER.into(),
+                value: SettingValue::Bool(true),
+            })
+            .expect("power ON");
+            std::thread::sleep(Duration::from_millis(1500));
+            let after_on = core.read().expect("readback after power ON");
+            eprintln!(
+                "  [after power ON] power={:?} temp={:?}",
+                after_on.settings.get(SET_POWER),
+                after_on.settings.get(SET_TEMP)
+            );
+            assert_eq!(
+                after_on.settings.get(SET_POWER),
+                Some(&SettingValue::Bool(true)),
+                "電源 ON が実機から読み戻せること"
+            );
+        }
+
+        // 2. 設定温度を ±1°C 変更して読み戻し確認 (EoliaCore::apply 内部の読み戻し検証も含む)
         core.apply(&Change::Setting {
             id: SET_TEMP.into(),
             value: SettingValue::Num(target_temp),
         })
-        .expect("write target temp");
+        .expect("write target temp + readback");
+        let mid = core.read().expect("readback after write");
+        eprintln!(
+            "  [after temp={target_temp}°C] power={:?} temp={:?}",
+            mid.settings.get(SET_POWER),
+            mid.settings.get(SET_TEMP)
+        );
+        assert_eq!(
+            mid.settings.get(SET_TEMP),
+            Some(&SettingValue::Num(target_temp)),
+            "変更した設定温度が実機から読み戻せること"
+        );
 
+        // 3. 元の設定温度へ戻し、元の電源状態へ復元 (RestoreGuard 実行)
         drop(guard);
+        std::thread::sleep(Duration::from_millis(1500));
         let after = core.read().expect("readback after restore");
+        eprintln!(
+            "  [after restore] power={:?} temp={:?} mode={:?} airflow={:?}",
+            after.settings.get(SET_POWER),
+            after.settings.get(SET_TEMP),
+            after.settings.get(SET_MODE),
+            after.settings.get(SET_AIRFLOW),
+        );
         assert_eq!(
             after.settings.get(SET_TEMP),
             Some(&SettingValue::Num(orig_temp)),
             "元の設定温度へ完全復帰していること"
         );
-        assert_eq!(after.settings.get(SET_POWER), orig_power.as_ref());
+        assert_eq!(
+            after.settings.get(SET_POWER),
+            Some(&SettingValue::Bool(orig_power)),
+            "元の電源状態へ完全復帰していること"
+        );
+        assert_eq!(after.settings.get(SET_MODE), orig_mode.as_ref());
+        assert_eq!(after.settings.get(SET_AIRFLOW), orig_airflow.as_ref());
     }
 }

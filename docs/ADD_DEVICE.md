@@ -25,7 +25,7 @@
 | ATK F1 V3 ULTIMATE+ | 実機依存 | 16B 中継 | `atk.rs` | ATK HUB | **有線+ドングル実機検証済** (AGENTS.md の現状を参照) |
 | LAMZU MAYA X V2 | 249b/実機依存 | feature report | `lamzu.rs` | LAMZU Aurora | プロトコル実装あり・一部未検証 (LAMZU_MAYA_X_V2_AUDIT2.md) |
 | Logicool G502 X LIGHTSPEED / PRO Wireless 系 | 046D:C098 / C088 / C547 / C539 等 | FF00 / 02 | `logitech.rs` (HID++ 2.0) | Logicool G HUB | HID++ 2.0 `0x8100` オンボードプロファイル実装済・モック検証済 (実機確認ガイド: [LOGITECH_G502X_GUIDE.md](LOGITECH_G502X_GUIDE.md)) |
-| Panasonic エオリア CS-EX253D-W | LAN (UDP 3610) | ECHONET Lite (`0x0130`) | `eolia.rs` | エオリア アプリ (ローカル LAN) | **読み取り実機検証済 / 書き込みモック検証済** (マルチキャスト探索・GETMAP/SETMAP 動的対応・電源/モード/温度 `0xB3`/風量/風向/節電・室内温湿度/積算電力量 — [EOLIA_GUIDE.md](EOLIA_GUIDE.md)) |
+| Panasonic エオリア CS-EX253D-W | LAN (UDP 3610) | ECHONET Lite (`0x0130`) | `eolia.rs` | エオリア アプリ (ローカル LAN) | **読み取り・電源/温度 (`0x80`/`0xB3`) 書き込み往復実機検証済** (マルチキャスト探索・GETMAP/SETMAP 動的対応・室内温湿度/積算電力量・その他制御はモック検証済 — [EOLIA_GUIDE.md](EOLIA_GUIDE.md)) |
 
 **接続方式でプロトコルが変わる点に注意**: mouse.fit の新プロトコル (64B feature report) は
 有線機種専用 — 8K ドングルは Windows の feature report を一切持たず、ドングル経由は

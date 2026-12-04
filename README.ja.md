@@ -58,7 +58,7 @@ Web 設定ツールやベンダーアプリと同時には使わないでくだ�
 | ATK F1 V3 ULTIMATE+ (有線 + ドングル) | FW/電池、DPI/ステージ色、ポーリング、LOD、モーション、デバウンス、スリープ、ボタン、プロファイル、工場リセットを検証 |
 | TP55 / WalkPlay USB DAC | パラメトリック EQ の読み書きを検証 |
 | LAMZU MAYA X V2 | プロトコル実装あり。一部未検証/未対応。詳細: [docs/LAMZU_MAYA_X_V2_AUDIT2.md](docs/LAMZU_MAYA_X_V2_AUDIT2.md) |
-| Panasonic エオリア CS-EX253D-W (ECHONET Lite) | 読み取り実機検証済（マルチキャスト探索・GETMAP/SETMAP・センサー表示）・書き込みモック検証済。詳細: [docs/EOLIA_GUIDE.md](docs/EOLIA_GUIDE.md) |
+| Panasonic エオリア CS-EX253D-W (ECHONET Lite) | 実機検証済: マルチキャスト探索・GETMAP/SETMAP・センサー表示・電源 (`0x80`) / 設定温度 (`0xB3`) 書き込み往復（他制御はモック検証済）。詳細: [docs/EOLIA_GUIDE.md](docs/EOLIA_GUIDE.md) |
 
 ## あなたのデバイスを追加しよう
 

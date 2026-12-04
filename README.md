@@ -58,7 +58,7 @@ No browser configurator or vendor application should be open at the same time: H
 | ATK F1 V3 ULTIMATE+ — wired and dongle | Verified: firmware/battery, DPI/stage colors, polling, LOD, motion options, debounce, sleep, button keys, profiles, factory reset |
 | TP55 / WalkPlay USB DAC | Verified: parametric EQ read/write |
 | LAMZU MAYA X V2 | Protocol implementation present; see [docs/LAMZU_MAYA_X_V2_AUDIT2.md](docs/LAMZU_MAYA_X_V2_AUDIT2.md). Some functions remain unverified or unsupported |
-| Panasonic Eolia CS-EX253D-W (ECHONET Lite) | Read verified on hardware (multicast discovery, GETMAP/SETMAP, sensors); writes verified via mock tests. See [docs/EOLIA_GUIDE.md](docs/EOLIA_GUIDE.md) |
+| Panasonic Eolia CS-EX253D-W (ECHONET Lite) | Verified on hardware: multicast discovery, GETMAP/SETMAP, sensors, and power (`0x80`) / set-temperature (`0xB3`) write roundtrip; other controls mock-tested. See [docs/EOLIA_GUIDE.md](docs/EOLIA_GUIDE.md) |
 
 Unsupported or partially supported devices may appear in demo/home lists; that does not mean every setting is verified.
 
