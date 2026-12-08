@@ -36,6 +36,7 @@ fn main() {
         asleep: false,
         battery: None,
         board_id: None,
+        exclusive_config: false,
     };
     let d = atk::open(dev, info, None).expect("driver");
     // ドングル経由でマウスが寝ている可能性 — info 取得で覚醒を待つ。

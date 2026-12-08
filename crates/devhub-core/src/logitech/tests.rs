@@ -409,6 +409,7 @@ fn dummy_info(pid: u16, transport: Transport) -> DeviceInfo {
         supported: true,
         asleep: false,
         board_id: None,
+        exclusive_config: false,
     }
 }
 

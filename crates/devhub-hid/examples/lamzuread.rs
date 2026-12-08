@@ -42,6 +42,7 @@ fn main() {
         asleep: false,
         battery: None,
         board_id: None,
+        exclusive_config: false,
     };
     let d = lamzu::open(dev, info, None).expect("driver");
     let i = d.info();

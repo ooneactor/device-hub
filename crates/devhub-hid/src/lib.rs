@@ -201,19 +201,20 @@ impl HubBackend for RealHub {
                 supported: driver_ready(spec.driver),
                 asleep: false,
                 board_id: None,
+                exclusive_config: false,
             });
         }
         let eolia_devs = self.eolia.scan_nonblocking();
         out.extend(eolia_devs.iter().cloned());
         #[cfg(windows)]
-        let (prev_gamesir, gamesir) = {
+        let gamesir = {
             let mut endpoints = self.gamesir.lock().unwrap_or_else(|p| p.into_inner());
-            let prev = std::mem::take(&mut *endpoints);
+            endpoints.clear();
             for (info, endpoint) in gamesir::enumerate().unwrap_or_default() {
                 out.push(info.clone());
                 endpoints.insert(info.id.0.clone(), (info, endpoint));
             }
-            (prev, endpoints)
+            endpoints
         };
         // 抜かれた/差し直されたデバイスのキャッシュは死んだハンドル — パスが
         // 前回と一致する HID デバイス、および検出中の Eolia デバイスだけ残す。
@@ -227,7 +228,7 @@ impl HubBackend for RealHub {
                 #[cfg(windows)]
                 if let Some((info, endpoint)) = gamesir.get(id) {
                     return info.supported
-                        && prev_gamesir.get(id).is_some_and(|(_, old)| old == endpoint)
+                        && matches!(endpoint, gamesir::Endpoint::Gip { .. })
                         && entry
                             .gamesir_live
                             .as_ref()
@@ -354,26 +355,33 @@ impl RealHub {
             .get(&id.0)
             .cloned()
             .ok_or_else(|| HubError::NotFound(id.clone()))?;
-        let (drv, liveness): (Arc<dyn DeviceDriver>, gamesir::GipLiveness) = match &endpoint {
+        let (drv, liveness, opened_endpoint): (
+            Arc<dyn DeviceDriver>,
+            gamesir::GipLiveness,
+            gamesir::Endpoint,
+        ) = match &endpoint {
             gamesir::Endpoint::Gip { instance, .. } if info.supported => {
                 let (drv, live) = gamesir::open_gip(info, instance)?;
-                (Arc::new(drv), live)
+                (Arc::new(drv), live, endpoint.clone())
             }
-            gamesir::Endpoint::Gip { .. } => {
+            gamesir::Endpoint::Transition { instance, location } if info.supported => {
+                let (drv, live, gip_ep) =
+                    gamesir::open_transition(info, instance, location.as_deref())?;
+                (Arc::new(drv), live, gip_ep)
+            }
+            gamesir::Endpoint::Gip { .. } | gamesir::Endpoint::Transition { .. } => {
                 return Err(HubError::Unsupported("GameSir USB identity is ambiguous"))
-            }
-            gamesir::Endpoint::Transition => {
-                return Err(HubError::Unsupported(registry::GAMESIR_TRANSITION_GUIDANCE))
             }
             gamesir::Endpoint::Native => return Err(HubError::Unsupported("GameSir native mode")),
         };
-        let endpoints = self.gamesir.lock().unwrap_or_else(|p| p.into_inner());
-        if endpoints
-            .get(&id.0)
-            .is_none_or(|(info, current)| !info.supported || current != &endpoint)
-        {
+        let mut endpoints = self.gamesir.lock().unwrap_or_else(|p| p.into_inner());
+        let still_valid = endpoints.get(&id.0).is_some_and(|(cur_info, current)| {
+            cur_info.supported && (current == &opened_endpoint || current == &endpoint)
+        });
+        if !still_valid || !liveness.is_alive() {
             return Err(HubError::Disconnected);
         }
+        endpoints.insert(id.0.clone(), (drv.info(), opened_endpoint));
         self.drivers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -419,6 +427,7 @@ impl RealHub {
             supported: true,
             asleep: false,
             board_id: None,
+            exclusive_config: false,
         };
         // ドングルの内側機種が確定済みなら復元 (再生成でも正しい caps で開く)。
         if let Some((m, n)) = self

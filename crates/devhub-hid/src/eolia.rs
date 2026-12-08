@@ -81,6 +81,7 @@ impl DiscoveredEolia {
             supported: true,
             asleep: false,
             board_id: None,
+            exclusive_config: false,
         }
     }
 }

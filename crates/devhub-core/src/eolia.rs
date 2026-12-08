@@ -1217,6 +1217,7 @@ mod tests {
             supported: true,
             asleep: false,
             board_id: None,
+        exclusive_config: false,
         }
     }
 

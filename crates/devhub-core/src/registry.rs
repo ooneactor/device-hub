@@ -55,8 +55,8 @@ const fn mf(
 pub const GAMESIR_VID: u16 = 0x3537;
 pub const G7_PRO_TRANSITION: u16 = 0x100A;
 pub const G7_PRO_NATIVE: u16 = 0x1022;
-pub const GAMESIR_TRANSITION_GUIDANCE: &str =
-    "100A (XInput / HID モード) から設定するには、GameSir Nexus でアプリモードに切り替え、Nexus を終了してください。";
+pub const GAMESIR_NATIVE_GUIDANCE: &str =
+    "3537:1022 (ネイティブモード) の設定は未対応です。通常の Xbox / 2.4 GHz モードへ切り替えて接続してください。";
 
 /// White Trimode の有線 (`1003`) とレシーバー (`1004`) は他機種 (T4 Kaleid 等) と PID を共有するため
 /// USB 製品名による照合が必須。
@@ -91,7 +91,7 @@ const fn g7_pro(pid: u16, transport: Transport, driver: DriverKind) -> KnownDevi
 const GAMESIR_GENERIC_TRANSITION: KnownDevice = KnownDevice {
     model: "gamesir-xinput-hid",
     name: "GameSir コントローラー (XInput / HID モード)",
-    ..g7_pro(G7_PRO_TRANSITION, Transport::Unknown, DriverKind::Unsupported)
+    ..g7_pro(G7_PRO_TRANSITION, Transport::Unknown, DriverKind::Gamesir)
 };
 
 /// GIP configuration, HID transition and native identities are discovered separately.
@@ -115,7 +115,7 @@ pub fn gamesir_device(vid: u16, pid: u16, product: Option<&str>) -> Option<&'sta
 }
 
 pub fn configuration_guidance(info: &crate::DeviceInfo) -> Option<&'static str> {
-    (info.vid == GAMESIR_VID && info.pid == G7_PRO_TRANSITION).then_some(GAMESIR_TRANSITION_GUIDANCE)
+    (info.vid == GAMESIR_VID && info.pid == G7_PRO_NATIVE).then_some(GAMESIR_NATIVE_GUIDANCE)
 }
 
 /// 対応表。新デバイスはここへ追加する。
@@ -136,7 +136,7 @@ pub const KNOWN: &[KnownDevice] = &[
     g7_pro(0x105E, Transport::Wireless24G, DriverKind::Gamesir),
     g7_pro(0x106A, Transport::Wired, DriverKind::Gamesir),
     g7_pro(0x106B, Transport::Wireless24G, DriverKind::Gamesir),
-    g7_pro(G7_PRO_TRANSITION, Transport::Unknown, DriverKind::Unsupported),
+    g7_pro(G7_PRO_TRANSITION, Transport::Unknown, DriverKind::Gamesir),
     g7_pro(G7_PRO_NATIVE, Transport::Unknown, DriverKind::Unsupported),
     // ---------------------------------------------------------------- キーボード
     KnownDevice {

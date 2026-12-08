@@ -85,6 +85,7 @@ fn main() {
             supported: true,
             asleep: false,
             board_id: None,
+            exclusive_config: false,
         };
         let init_model = model_by_pid(pid).unwrap_or(&MODELS[0]);
         let core = match LogitechCore::open(

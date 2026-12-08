@@ -2,7 +2,7 @@
 #[cfg(windows)]
 use devhub_core::{gamesir::profiles, registry, DeviceDriver, HubError, HubResult};
 #[cfg(windows)]
-use devhub_hid::gamesir::{probe_devices, probe_open};
+use devhub_hid::gamesir::{probe_devices, probe_open_with_transition};
 
 fn main() {
     #[cfg(windows)]
@@ -21,11 +21,10 @@ fn main() {
 fn probe() -> HubResult<()> {
     let mut hex = false;
     let mut rumble = false;
+    let mut enter_config = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "--enter-config" => {
-                return Err(HubError::Unsupported(registry::GAMESIR_TRANSITION_GUIDANCE))
-            }
+            "--enter-config" => enter_config = true,
             "--dump-hex" => hex = true,
             "--test-rumble" => rumble = true,
             "-h" | "--help" => {
@@ -49,11 +48,15 @@ fn probe() -> HubResult<()> {
         if let Some(guidance) = registry::configuration_guidance(&info) {
             println!("  {guidance}");
         }
-        if route != "USB/GIP" {
+        let is_transition = route.starts_with("USB/100A");
+        if route != "USB/GIP" && !(is_transition && enter_config) {
+            if is_transition {
+                println!("  Run with --enter-config to switch 100A -> 1004 via XInputSetState and read config.");
+            }
             continue;
         }
         let result = (|| {
-            let driver = probe_open(&info)?;
+            let driver = probe_open_with_transition(&info, enter_config)?;
             let info = driver.info();
             println!(
                 "  Controller firmware {}",

@@ -260,6 +260,7 @@ fn driver() -> (GamesirDriver<TransportMock>, Arc<Mutex<Controller>>) {
         supported: true,
         asleep: false,
         board_id: None,
+        exclusive_config: true,
     };
     (
         GamesirDriver::new(info, TransportMock(transport.clone())),

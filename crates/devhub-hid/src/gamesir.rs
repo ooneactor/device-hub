@@ -3,7 +3,7 @@ use devhub_core::gamesir::{codec, GamesirDriver, GamesirTransport};
 use devhub_core::registry::{self, G7_PRO_NATIVE, G7_PRO_TRANSITION, GAMESIR_VID};
 use devhub_core::*;
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use windows::core::{
     implement, w, AgileReference, Error, IInspectable, Interface, Ref, Result, GUID, HRESULT,
@@ -15,12 +15,29 @@ use windows::Gaming::Input::{Headset, IGameController, IGameController_Impl, Raw
 use windows::System::{User, UserChangedEventArgs};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_BusReportedDeviceDesc, DEVPROPTYPE, DEVPROP_TYPE_STRING,
+    DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_LocationInfo, DEVPKEY_Device_Parent,
+    DEVPKEY_Device_Service, DEVPROPTYPE, DEVPROP_TYPE_STRING,
 };
-use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
+use windows::Win32::Foundation::{
+    DEVPROPKEY, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS, E_NOINTERFACE, E_NOTIMPL,
+};
 use windows::Win32::System::Com::{CoIncrementMTAUsage, CO_MTA_USAGE_COOKIE};
+use windows::Win32::UI::Input::XboxController::{
+    XInputGetState, XInputSetState, XINPUT_STATE, XINPUT_VIBRATION,
+};
 
-const ATTACH_TIMEOUT: Duration = Duration::from_millis(1400);
+const ATTACH_TIMEOUT: Duration = Duration::from_millis(2500);
+const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_STEP: Duration = Duration::from_millis(25);
+const HANDSHAKE_CHUNKS: [(u8, u8); 5] = [
+    (b'g', b'a'),
+    (b'm', b'e'),
+    (b's', b'i'),
+    (b'r', b'a'),
+    (b'p', b'p'),
+];
+const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(300);
+const KEEPALIVE_MIN_GAP: Duration = Duration::from_millis(250);
 const SUSPENDED_TIMEOUT: &str =
     "Device HUB を前面に表示してから操作してください (Windows GIP がバックグラウンド停止中)";
 
@@ -33,9 +50,10 @@ struct UsbDevice {
     pid: u16,
     instance: String,
     product: Option<String>,
+    location: Option<String>,
 }
 
-fn usb_devices() -> HubResult<Vec<UsbDevice>> {
+fn present_usb_instances() -> HubResult<Vec<Vec<u16>>> {
     let filter = w!("USB");
     let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
     // ConfigMgr writes the required UTF-16 length, then a double-NUL list.
@@ -55,51 +73,40 @@ fn usb_devices() -> HubResult<Vec<UsbDevice>> {
         }
         return Ok(list
             .split(|&c| c == 0)
-            .filter_map(|raw| {
-                let instance = String::from_utf16(raw).ok()?.to_ascii_uppercase();
-                let mut parts = instance.split('\\');
-                if parts.next()? != "USB" {
-                    return None;
-                }
-                let hardware = parts.next()?.strip_prefix("VID_3537&PID_")?;
-                // Composite interface nodes contain &MI_nn. Use the USB parent.
-                if hardware.len() != 4 {
-                    return None;
-                }
-                let pid = u16::from_str_radix(hardware, 16).ok()?;
-                Some(UsbDevice {
-                    pid,
-                    product: bus_product(raw),
-                    instance,
-                })
-            })
+            .filter(|raw| !raw.is_empty())
+            .map(<[u16]>::to_vec)
             .collect());
     }
     Err(HubError::Io("GameSir USB enumeration failed".into()))
 }
 
-fn bus_product(raw: &[u16]) -> Option<String> {
+fn locate_devnode(raw: &[u16]) -> Option<u32> {
     let mut instance = raw.to_vec();
     instance.push(0);
     let mut node = 0;
-    // The device instance ID and property buffer remain valid for both calls.
+    // The device instance ID remains valid for the duration of CM_Locate_DevNodeW.
     if unsafe {
         CM_Locate_DevNodeW(
             &mut node,
             PWSTR(instance.as_mut_ptr()),
             CM_LOCATE_DEVNODE_NORMAL,
         )
-    } != CR_SUCCESS
+    } == CR_SUCCESS
     {
-        return None;
+        Some(node)
+    } else {
+        None
     }
+}
+
+fn devnode_string(node: u32, key: &DEVPROPKEY) -> Option<String> {
     let mut ty = DEVPROPTYPE(0);
-    let mut text = [0_u16; 256];
+    let mut text = [0_u16; 512];
     let mut len = std::mem::size_of_val(&text) as u32;
     let result = unsafe {
         CM_Get_DevNode_PropertyW(
             node,
-            &DEVPKEY_Device_BusReportedDeviceDesc,
+            key,
             &mut ty,
             Some(text.as_mut_ptr().cast()),
             &mut len,
@@ -113,15 +120,160 @@ fn bus_product(raw: &[u16]) -> Option<String> {
     String::from_utf16(&text[..size]).ok()
 }
 
+fn devnode_location(node: u32) -> Option<String> {
+    let parent = devnode_string(node, &DEVPKEY_Device_Parent);
+    let loc = devnode_string(node, &DEVPKEY_Device_LocationInfo);
+    match (parent, loc) {
+        (Some(p), Some(l)) => Some(format!("{p}|{l}")),
+        (None, Some(l)) => Some(l),
+        _ => None,
+    }
+}
+
+fn parse_usb_vid_pid(instance: &str) -> Option<(u16, u16, bool)> {
+    let mut parts = instance.split('\\');
+    if parts.next()? != "USB" {
+        return None;
+    }
+    let hardware = parts.next()?;
+    let rest = hardware.strip_prefix("VID_")?;
+    if rest.len() < 4 {
+        return None;
+    }
+    let vid = u16::from_str_radix(&rest[..4], 16).ok()?;
+    let pid_rest = rest[4..].strip_prefix("&PID_")?;
+    if pid_rest.len() < 4 {
+        return None;
+    }
+    let pid = u16::from_str_radix(&pid_rest[..4], 16).ok()?;
+    let is_parent = pid_rest.len() == 4;
+    Some((vid, pid, is_parent))
+}
+
+fn usb_devices() -> HubResult<Vec<UsbDevice>> {
+    Ok(present_usb_instances()?
+        .into_iter()
+        .filter_map(|raw| {
+            let instance = String::from_utf16(&raw).ok()?.to_ascii_uppercase();
+            let (vid, pid, is_parent) = parse_usb_vid_pid(&instance)?;
+            // Composite interface nodes contain &MI_nn. Use the USB parent.
+            if vid != GAMESIR_VID || !is_parent {
+                return None;
+            }
+            let node = locate_devnode(&raw);
+            let product = node.and_then(|n| devnode_string(n, &DEVPKEY_Device_BusReportedDeviceDesc));
+            let location = node.and_then(devnode_location);
+            Some(UsbDevice {
+                pid,
+                product,
+                location,
+                instance,
+            })
+        })
+        .collect())
+}
+
+/// Enumerate every present USB device bound to a Windows XInput / Xbox controller driver.
+/// Used to verify that no non-GameSir XInput controller is active before sending
+/// the `"gamesirapp"` rumble handshake via `XInputSetState`.
+fn present_usb_xinput_vid_pids() -> HubResult<Vec<(u16, u16)>> {
+    let mut found = Vec::new();
+    for raw in present_usb_instances()? {
+        let Ok(instance) = String::from_utf16(&raw) else {
+            continue;
+        };
+        let upper = instance.to_ascii_uppercase();
+        let Some((vid, pid, _)) = parse_usb_vid_pid(&upper) else {
+            continue;
+        };
+        let Some(node) = locate_devnode(&raw) else {
+            continue;
+        };
+        let Some(service) = devnode_string(node, &DEVPKEY_Device_Service) else {
+            continue;
+        };
+        let svc = service.to_ascii_lowercase();
+        if matches!(
+            svc.as_str(),
+            "xusb22" | "xusb21" | "xb1usb" | "dc1-controller" | "xboxgip"
+        ) {
+            found.push((vid, pid));
+        }
+    }
+    Ok(found)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Endpoint {
-    Gip { pid: u16, instance: String },
-    Transition,
+    Gip {
+        pid: u16,
+        instance: String,
+        location: Option<String>,
+    },
+    Transition {
+        instance: String,
+        location: Option<String>,
+    },
     Native,
 }
 
+#[derive(Clone)]
+struct Transitioning {
+    info: DeviceInfo,
+    endpoint: Endpoint,
+    deadline: Instant,
+}
+
+static TRANSITIONING: Mutex<Option<Transitioning>> = Mutex::new(None);
+
+struct TransitionGuard;
+
+impl TransitionGuard {
+    fn enter(info: DeviceInfo, endpoint: Endpoint) -> Self {
+        *TRANSITIONING.lock().unwrap_or_else(|p| p.into_inner()) = Some(Transitioning {
+            info,
+            endpoint,
+            deadline: Instant::now() + TRANSITION_TIMEOUT + ATTACH_TIMEOUT,
+        });
+        Self
+    }
+}
+
+impl Drop for TransitionGuard {
+    fn drop(&mut self) {
+        *TRANSITIONING.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 pub(crate) fn enumerate() -> HubResult<Vec<(DeviceInfo, Endpoint)>> {
-    Ok(classify_devices(&usb_devices()?))
+    let mut found = classify_devices(&usb_devices()?);
+    let active_transition = {
+        let mut slot = TRANSITIONING.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|t| Instant::now() >= t.deadline) {
+            *slot = None;
+        }
+        slot.clone()
+    };
+    if let Some(t) = active_transition {
+        // Keep the logical device visible during the ~1s USB re-enumeration gap
+        // between 100A disconnect and 1004 arrival so the UI stays on its page.
+        if !found.iter().any(|(d, _)| d.id == t.info.id) {
+            found.push((t.info, t.endpoint));
+        }
+    }
+    Ok(found)
+}
+
+fn stable_device_id(vid: u16, pid: u16, instance: &str, location: Option<&str>, native: bool) -> DeviceId {
+    if !native {
+        if let Some(loc) = location {
+            return DeviceId(format!("gip:{vid:04x}:port:{}", crate::fxhash(loc.as_bytes())));
+        }
+    }
+    DeviceId(format!(
+        "gip:{vid:04x}:{pid:04x}:{}",
+        crate::fxhash(instance.as_bytes())
+    ))
 }
 
 fn classify_devices(usb: &[UsbDevice]) -> Vec<(DeviceInfo, Endpoint)> {
@@ -133,23 +285,35 @@ fn classify_devices(usb: &[UsbDevice]) -> Vec<(DeviceInfo, Endpoint)> {
             continue;
         };
         let endpoint = match device.pid {
-            G7_PRO_TRANSITION => Endpoint::Transition,
+            G7_PRO_TRANSITION => Endpoint::Transition {
+                instance: device.instance.clone(),
+                location: device.location.clone(),
+            },
             G7_PRO_NATIVE => Endpoint::Native,
             pid => Endpoint::Gip {
                 pid,
                 instance: device.instance.clone(),
+                location: device.location.clone(),
             },
         };
-        let supported = matches!(endpoint, Endpoint::Gip { .. })
-            && usb.iter().filter(|d| d.pid == device.pid).count() == 1;
+        let supported = matches!(
+            endpoint,
+            Endpoint::Gip { .. } | Endpoint::Transition { .. }
+        ) && usb.iter().filter(|d| d.pid == device.pid).count() == 1;
+        let exclusive_config = matches!(
+            endpoint,
+            Endpoint::Gip { .. } | Endpoint::Transition { .. }
+        );
+        let native = matches!(endpoint, Endpoint::Native);
         found.push((
             DeviceInfo {
-                id: DeviceId(format!(
-                    "gip:{:04x}:{:04x}:{}",
+                id: stable_device_id(
                     spec.vid,
                     spec.pid,
-                    crate::fxhash(device.instance.as_bytes())
-                )),
+                    &device.instance,
+                    device.location.as_deref(),
+                    native,
+                ),
                 kind: spec.kind,
                 name: spec.name.into(),
                 vendor: spec.vendor.into(),
@@ -165,6 +329,7 @@ fn classify_devices(usb: &[UsbDevice]) -> Vec<(DeviceInfo, Endpoint)> {
                 supported,
                 asleep: false,
                 board_id: None,
+                exclusive_config,
             },
             endpoint,
         ));
@@ -258,6 +423,49 @@ struct Connection {
     pid: u16,
     provider: GipGameControllerProvider,
     messages: Messages,
+    send_lock: Mutex<()>,
+    last_heartbeat: Mutex<Option<Instant>>,
+}
+
+impl Connection {
+    fn send_message(&self, id: u8, payload: &[u8]) -> HubResult<()> {
+        let _guard = self.send_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if !self
+            .provider
+            .IsConnected()
+            .map_err(|e| io("GameSir GIP IsConnected", e))?
+        {
+            return Err(HubError::Disconnected);
+        }
+        self.provider
+            .SendMessage(GipMessageClass::Command, id, payload)
+            .map_err(|e| {
+                if matches!(self.provider.IsConnected(), Ok(false)) {
+                    HubError::Disconnected
+                } else {
+                    io("GameSir GIP SendMessage", e)
+                }
+            })?;
+        if id == codec::VENDOR_COMMAND && payload == codec::HEARTBEAT {
+            *self
+                .last_heartbeat
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    fn send_keepalive_if_due(&self) -> HubResult<()> {
+        let due = self
+            .last_heartbeat
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none_or(|t| t.elapsed() >= KEEPALIVE_MIN_GAP);
+        if due {
+            self.send_message(codec::VENDOR_COMMAND, &codec::HEARTBEAT)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct GipLiveness(Arc<Connection>);
@@ -466,6 +674,8 @@ impl ICustomGameControllerFactory_Impl for Factory_Impl {
             pid,
             provider: provider.cast()?,
             messages: Messages::default(),
+            send_lock: Mutex::new(()),
+            last_heartbeat: Mutex::new(None),
         });
         let controller: IGameController = Controller {
             connection,
@@ -527,17 +737,19 @@ unsafe impl Sync for MtaUsage {}
 
 static MTA: Mutex<Option<MtaUsage>> = Mutex::new(None);
 
-fn factory(pid: u16) -> HubResult<Arc<RegisteredFactory>> {
-    {
-        let mut mta = MTA.lock().unwrap_or_else(|p| p.into_inner());
-        if mta.is_none() {
-            // Keep the process MTA available to configuration workers and callbacks.
-            // Retry on future calls if a transient COM initialization error occurs.
-            let cookie = unsafe { CoIncrementMTAUsage() }
-                .map_err(|e| io("CoIncrementMTAUsage", e))?;
-            *mta = Some(MtaUsage { _cookie: cookie });
-        }
+fn ensure_mta() -> HubResult<()> {
+    let mut mta = MTA.lock().unwrap_or_else(|p| p.into_inner());
+    if mta.is_none() {
+        // Keep the process MTA available to configuration workers and callbacks.
+        // Retry on future calls if a transient COM initialization error occurs.
+        let cookie = unsafe { CoIncrementMTAUsage() }.map_err(|e| io("CoIncrementMTAUsage", e))?;
+        *mta = Some(MtaUsage { _cookie: cookie });
     }
+    Ok(())
+}
+
+fn factory(pid: u16) -> HubResult<Arc<RegisteredFactory>> {
+    ensure_mta()?;
     let entry = {
         let mut slot = FACTORY
             .get_or_init(Mutex::default)
@@ -585,17 +797,75 @@ pub struct GipTransport {
     connection: Arc<Connection>,
     pid: u16,
     instance: String,
+    hb_stop: Arc<(Mutex<bool>, Condvar)>,
+    hb_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl GipTransport {
+    fn start(connection: Arc<Connection>, pid: u16, instance: String) -> HubResult<Self> {
+        // Immediately send an initial heartbeat so a 100A-originated Profile 1
+        // session stays in 1004 GIP mode while firmware and banks are read.
+        let _ = connection.send_message(codec::VENDOR_COMMAND, &codec::HEARTBEAT);
+        let hb_stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop = hb_stop.clone();
+        let weak: Weak<Connection> = Arc::downgrade(&connection);
+        let hb_thread = std::thread::Builder::new()
+            .name("devhub-gamesir-hb".into())
+            .spawn(move || {
+                let (lock, cv) = &*stop;
+                let mut stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    if *stopped {
+                        break;
+                    }
+                    let (guard, _) = cv
+                        .wait_timeout(stopped, KEEPALIVE_INTERVAL)
+                        .unwrap_or_else(|p| p.into_inner());
+                    stopped = guard;
+                    if *stopped {
+                        break;
+                    }
+                    drop(stopped);
+                    let Some(conn) = weak.upgrade() else {
+                        break;
+                    };
+                    if conn.messages.is_removed()
+                        || !conn.provider.IsConnected().unwrap_or(false)
+                    {
+                        break;
+                    }
+                    if matches!(conn.send_keepalive_if_due(), Err(HubError::Disconnected)) {
+                        break;
+                    }
+                    stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
+                }
+            })
+            .map_err(|e| HubError::Io(format!("GameSir heartbeat thread spawn failed: {e}")))?;
+        Ok(Self {
+            connection,
+            pid,
+            instance,
+            hb_stop,
+            hb_thread: Some(hb_thread),
+        })
+    }
+}
+
+impl Drop for GipTransport {
+    fn drop(&mut self) {
+        {
+            let mut stopped = self.hb_stop.0.lock().unwrap_or_else(|p| p.into_inner());
+            *stopped = true;
+            self.hb_stop.1.notify_all();
+        }
+        if let Some(handle) = self.hb_thread.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl GamesirTransport for GipTransport {
     fn send(&mut self, id: u8, payload: &[u8]) -> HubResult<()> {
-        let provider = &self.connection.provider;
-        if !provider
-            .IsConnected()
-            .map_err(|e| io("GameSir GIP IsConnected", e))?
-        {
-            return Err(HubError::Disconnected);
-        }
         // Re-check shared identities before flash writes. A same-PID device may have
         // appeared since opening the transport; reads/heartbeats rely on the open guard.
         if registry::gamesir_is_shared_pid(self.pid)
@@ -604,15 +874,7 @@ impl GamesirTransport for GipTransport {
         {
             validate_endpoint(self.pid, Some(&self.instance))?;
         }
-        provider
-            .SendMessage(GipMessageClass::Command, id, payload)
-            .map_err(|e| {
-                if matches!(provider.IsConnected(), Ok(false)) {
-                    HubError::Disconnected
-                } else {
-                    io("GameSir GIP SendMessage", e)
-                }
-            })
+        self.connection.send_message(id, payload)
     }
 
     fn receive(&mut self, timeout: Duration) -> HubResult<Option<Vec<u8>>> {
@@ -718,11 +980,7 @@ pub(crate) fn open_gip(
                 set_gip_firmware(&mut info, [fw.Major, fw.Minor, fw.Build, fw.Revision]);
             }
             let liveness = GipLiveness(connection.clone());
-            let transport = GipTransport {
-                connection,
-                pid,
-                instance: instance.into(),
-            };
+            let transport = GipTransport::start(connection, pid, instance.into())?;
             let mut driver = GamesirDriver::new(info, transport);
             if let Err(HubError::Disconnected) = driver.refresh_controller_firmware() {
                 return Err(HubError::Disconnected);
@@ -748,13 +1006,183 @@ fn set_gip_firmware(info: &mut DeviceInfo, parts: [u16; 4]) {
     }
 }
 
+/// Verify that exactly one XInput slot is connected and that it positively and
+/// unambiguously belongs to `VID=0x3537, PID=0x100A` before sending the rumble handshake.
+fn verify_gamesir_xinput_slot(
+    active_slots: &[u32],
+    usb_xinput: &[(u16, u16)],
+    raw_vid_pids: &[(u16, u16)],
+) -> HubResult<u32> {
+    if active_slots.is_empty() {
+        return Err(HubError::Io(
+            "GameSir XInput スロットが見つかりません。コントローラーの電源を入れて再試行してください。"
+                .into(),
+        ));
+    }
+    let has_positive_usb_xinput = usb_xinput
+        .iter()
+        .any(|&(vid, pid)| vid == GAMESIR_VID && pid == G7_PRO_TRANSITION);
+    if !has_positive_usb_xinput {
+        return Err(HubError::Unsupported(
+            "3537:100A が XInput ドライバに割り当てられていることを確認できないため自動切替を中止しました。",
+        ));
+    }
+    let has_other_usb_xinput = usb_xinput
+        .iter()
+        .any(|&(vid, pid)| vid != GAMESIR_VID || pid != G7_PRO_TRANSITION);
+    let has_other_raw = raw_vid_pids
+        .iter()
+        .any(|&(vid, pid)| vid != GAMESIR_VID || pid != G7_PRO_TRANSITION);
+    if active_slots.len() > 1 || has_other_usb_xinput || has_other_raw {
+        return Err(HubError::Unsupported(
+            "他のゲームコントローラーが同時接続されているため、誤送信防止のため自動切替を中止しました。他コントローラーを外してから再試行してください。",
+        ));
+    }
+    Ok(active_slots[0])
+}
+
+fn find_gamesir_xinput_slot(instance: &str) -> HubResult<u32> {
+    ensure_mta()?;
+    let devices = usb_devices()?;
+    let matching: Vec<_> = devices
+        .iter()
+        .filter(|d| d.pid == G7_PRO_TRANSITION)
+        .collect();
+    if matching.len() != 1 || matching[0].instance != instance {
+        return Err(HubError::Disconnected);
+    }
+    let mut active_slots = Vec::new();
+    for slot in 0..4_u32 {
+        let mut state = XINPUT_STATE::default();
+        if unsafe { XInputGetState(slot, &mut state) } == ERROR_SUCCESS.0 {
+            active_slots.push(slot);
+        }
+    }
+    let usb_xinput = present_usb_xinput_vid_pids()?;
+    let raw_list =
+        RawGameController::RawGameControllers().map_err(|e| io("Windows RawGameController", e))?;
+    let raw_vid_pids: Vec<(u16, u16)> = raw_list
+        .into_iter()
+        .filter_map(|raw| Some((raw.HardwareVendorId().ok()?, raw.HardwareProductId().ok()?)))
+        .collect();
+    verify_gamesir_xinput_slot(&active_slots, &usb_xinput, &raw_vid_pids)
+}
+
+fn send_transition_handshake(slot: u32) -> HubResult<()> {
+    let flush = XINPUT_VIBRATION {
+        wLeftMotorSpeed: 0,
+        wRightMotorSpeed: 0,
+    };
+    for (idx, (c1, c2)) in HANDSHAKE_CHUNKS.into_iter().enumerate() {
+        let vib = XINPUT_VIBRATION {
+            wLeftMotorSpeed: (c1 as u16) << 8,
+            wRightMotorSpeed: (c2 as u16) << 8,
+        };
+        let code = unsafe { XInputSetState(slot, &vib) };
+        if code != ERROR_SUCCESS.0 {
+            // The final chunk may already trigger USB disconnect/re-enumeration.
+            if idx + 1 == HANDSHAKE_CHUNKS.len() && code == ERROR_DEVICE_NOT_CONNECTED.0 {
+                break;
+            }
+            return Err(HubError::Io(format!(
+                "GameSir XInputSetState failed (slot {slot}, code {code})"
+            )));
+        }
+        std::thread::sleep(HANDSHAKE_STEP);
+        let flush_code = unsafe { XInputSetState(slot, &flush) };
+        if flush_code != ERROR_SUCCESS.0 && flush_code != ERROR_DEVICE_NOT_CONNECTED.0 {
+            return Err(HubError::Io(format!(
+                "GameSir XInputSetState flush failed (slot {slot}, code {flush_code})"
+            )));
+        }
+        std::thread::sleep(HANDSHAKE_STEP);
+    }
+    Ok(())
+}
+
+/// Switch a `3537:100A` (XInput/HID play mode) controller to its GIP configuration
+/// mode (`3537:1004` etc.) via the verified `XInputSetState` `"gamesirapp"`
+/// handshake, wait for USB re-enumeration, and open the GIP session with keepalive.
+pub(crate) fn open_transition(
+    info: DeviceInfo,
+    instance: &str,
+    location: Option<&str>,
+) -> HubResult<(GamesirDriver<GipTransport>, GipLiveness, Endpoint)> {
+    let slot = find_gamesir_xinput_slot(instance)?;
+    // Snapshot GIP instances present before the handshake so a location-less
+    // fallback can never bind to a different pre-existing GIP controller.
+    let pre_existing_gip: HashSet<String> = classify_devices(&usb_devices()?)
+        .into_iter()
+        .filter_map(|(_, ep)| match ep {
+            Endpoint::Gip { instance, .. } => Some(instance),
+            _ => None,
+        })
+        .collect();
+    let _guard = TransitionGuard::enter(
+        info.clone(),
+        Endpoint::Transition {
+            instance: instance.into(),
+            location: location.map(str::to_owned),
+        },
+    );
+    send_transition_handshake(slot)?;
+    let deadline = Instant::now() + TRANSITION_TIMEOUT;
+    loop {
+        if let Ok(usb) = usb_devices() {
+            let classified = classify_devices(&usb);
+            // If we know the physical USB port, require an exact port match.
+            // Only fall back to a newly arrived sole GIP device when location is unknown.
+            let target = if let Some(expected_loc) = location {
+                classified.iter().find(|(d, ep)| {
+                    d.supported
+                        && matches!(
+                            ep,
+                            Endpoint::Gip {
+                                location: Some(ep_loc),
+                                ..
+                            } if ep_loc == expected_loc
+                        )
+                })
+            } else {
+                let mut gips = classified.iter().filter(|(d, ep)| {
+                    d.supported
+                        && matches!(
+                            ep,
+                            Endpoint::Gip { instance, .. } if !pre_existing_gip.contains(instance)
+                        )
+                });
+                let first = gips.next();
+                if gips.next().is_none() {
+                    first
+                } else {
+                    None
+                }
+            };
+            if let Some((gip_info, ep @ Endpoint::Gip { instance: gip_inst, .. })) = target {
+                let mut gip_info = gip_info.clone();
+                // Preserve the logical DeviceId so the open session in HubStore stays bound.
+                gip_info.id = info.id;
+                let (driver, liveness) = open_gip(gip_info, gip_inst)?;
+                return Ok((driver, liveness, ep.clone()));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(HubError::Io(
+                "3537:100A から設定モード (1004) への再列挙がタイムアウトしました。コントローラーの電源と接続を確認して再試行してください。"
+                    .into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
 pub fn probe_devices() -> HubResult<Vec<(DeviceInfo, &'static str)>> {
     Ok(enumerate()?
         .into_iter()
         .map(|(info, endpoint)| {
             let route = match endpoint {
                 Endpoint::Gip { .. } => "USB/GIP",
-                Endpoint::Transition => "USB/100A (XInput/HID)",
+                Endpoint::Transition { .. } => "USB/100A (XInput/HID)",
                 Endpoint::Native => "USB/native (informational)",
             };
             (info, route)
@@ -763,6 +1191,13 @@ pub fn probe_devices() -> HubResult<Vec<(DeviceInfo, &'static str)>> {
 }
 
 pub fn probe_open(info: &DeviceInfo) -> HubResult<GamesirDriver<GipTransport>> {
+    probe_open_with_transition(info, false)
+}
+
+pub fn probe_open_with_transition(
+    info: &DeviceInfo,
+    allow_transition: bool,
+) -> HubResult<GamesirDriver<GipTransport>> {
     if let Some(guidance) = registry::configuration_guidance(info) {
         return Err(HubError::Unsupported(guidance));
     }
@@ -771,6 +1206,12 @@ pub fn probe_open(info: &DeviceInfo) -> HubResult<GamesirDriver<GipTransport>> {
         .find_map(|(d, ep)| (d.id == info.id && d.supported).then_some(ep))
     {
         Some(Endpoint::Gip { instance, .. }) => open_gip(info.clone(), &instance).map(|(d, _)| d),
+        Some(Endpoint::Transition { instance, location }) if allow_transition => {
+            open_transition(info.clone(), &instance, location.as_deref()).map(|(d, _, _)| d)
+        }
+        Some(Endpoint::Transition { .. }) => Err(HubError::Unsupported(
+            "3537:100A (XInput/HID モード) です。--enter-config を指定すると 1004 設定モードへ切り替えて読み取ります。",
+        )),
         _ => Err(HubError::Unsupported("GameSir GIP endpoint unavailable")),
     }
 }
@@ -784,32 +1225,99 @@ mod tests {
             pid,
             instance: format!("test:{pid:04x}:{}", product.unwrap_or_default()),
             product: product.map(str::to_owned),
+            location: None,
         }
     }
 
     #[test]
-    fn transition_is_informational_and_requires_product_name_for_g7_pro() {
+    fn transition_is_supported_when_unique_and_keeps_product_name_guard() {
         let devices = [
             usb_device(G7_PRO_TRANSITION, None),
             usb_device(G7_PRO_TRANSITION, Some("GameSir T4 Kaleid")),
             usb_device(G7_PRO_TRANSITION, Some("GameSir G7 Pro 8K")),
             usb_device(G7_PRO_TRANSITION, Some("GameSir G7 Pro")),
         ];
+        // Multiple simultaneous 100A devices are ambiguous and must stay unsupported.
         let classified = classify_devices(&devices);
         assert_eq!(classified.len(), devices.len());
         for (info, endpoint) in &classified {
             assert!(!info.supported);
-            assert_eq!(*endpoint, Endpoint::Transition);
-            assert_eq!(info.driver, DriverKind::Unsupported);
-            assert!(matches!(
-                probe_open(info),
-                Err(HubError::Unsupported(guidance)) if guidance.contains("Nexus")
-            ));
+            assert!(info.exclusive_config);
+            assert!(matches!(endpoint, Endpoint::Transition { .. }));
+            assert_eq!(info.driver, DriverKind::Gamesir);
         }
         for (info, _) in &classified[..3] {
             assert_eq!(info.name, "GameSir コントローラー (XInput / HID モード)");
         }
         assert_eq!(classified[3].0.name, "GameSir G7 Pro");
+
+        // A single 100A device is supported & marked exclusive_config for on-demand open.
+        let single = classify_devices(&[usb_device(G7_PRO_TRANSITION, None)]);
+        assert_eq!(single.len(), 1);
+        assert!(single[0].0.supported);
+        assert!(single[0].0.exclusive_config);
+    }
+
+    #[test]
+    fn stable_port_id_matches_across_100a_and_1004_reenumeration() {
+        let loc = Some("USB\\ROOT_HUB30\\5&3495EA1D&0&0|Port_#0002.Hub_#0002".to_owned());
+        let dev_100a = UsbDevice {
+            pid: G7_PRO_TRANSITION,
+            instance: "USB\\VID_3537&PID_100A\\0038D6A741".into(),
+            product: Some("Xbox 360 Controller for Windows".into()),
+            location: loc.clone(),
+        };
+        let dev_1004 = UsbDevice {
+            pid: 0x1004,
+            instance: "USB\\VID_3537&PID_1004\\00001FA4A765DBF4".into(),
+            product: Some("GameSir-G7 Pro".into()),
+            location: loc,
+        };
+        let [(info_100a, _)] = classify_devices(&[dev_100a]).try_into().unwrap();
+        let [(info_1004, _)] = classify_devices(&[dev_1004]).try_into().unwrap();
+        assert_eq!(info_100a.id, info_1004.id);
+        assert!(info_100a.supported && info_100a.exclusive_config);
+        assert!(info_1004.supported && info_1004.exclusive_config);
+    }
+
+    #[test]
+    fn xinput_slot_guard_blocks_other_controllers_and_accepts_sole_100a() {
+        // Sole 3537:100A slot succeeds.
+        assert_eq!(
+            verify_gamesir_xinput_slot(&[0], &[(0x3537, 0x100A)], &[(0x3537, 0x100A)]).unwrap(),
+            0
+        );
+        // Empty RawGameController list (CLI before WinRT populates) succeeds ONLY when USB XInput
+        // positively confirms 3537:100A.
+        assert_eq!(
+            verify_gamesir_xinput_slot(&[1], &[(0x3537, 0x100A)], &[]).unwrap(),
+            1
+        );
+        // Missing positive USB XInput match MUST be refused (e.g. only a Bluetooth Xbox pad active).
+        assert!(matches!(
+            verify_gamesir_xinput_slot(&[0], &[], &[]),
+            Err(HubError::Unsupported(_))
+        ));
+        // Multiple active XInput slots must be rejected to avoid sending rumble to another pad.
+        assert!(matches!(
+            verify_gamesir_xinput_slot(&[0, 1], &[(0x3537, 0x100A)], &[]),
+            Err(HubError::Unsupported(_))
+        ));
+        // Another brand's USB XInput pad (e.g. Microsoft Xbox controller 045E:028E) must be rejected.
+        assert!(matches!(
+            verify_gamesir_xinput_slot(&[0], &[(0x3537, 0x100A), (0x045E, 0x028E)], &[]),
+            Err(HubError::Unsupported(_))
+        ));
+        // Mismatched RawGameController VID/PID must be rejected.
+        assert!(matches!(
+            verify_gamesir_xinput_slot(&[0], &[(0x3537, 0x100A)], &[(0x045E, 0x0B12)]),
+            Err(HubError::Unsupported(_))
+        ));
+        // No active XInput slot returns Io error.
+        assert!(matches!(
+            verify_gamesir_xinput_slot(&[], &[(0x3537, 0x100A)], &[]),
+            Err(HubError::Io(_))
+        ));
     }
 
     #[test]

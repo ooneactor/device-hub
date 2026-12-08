@@ -650,7 +650,13 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
-        window.on_window_should_close(cx, |window, _cx| {
+        let weak_close = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = weak_close.update(cx, |this, cx| {
+                this.release_exclusive_device(true);
+                this.hub.close_exclusive();
+                cx.notify();
+            });
             if crate::resident::should_hide_on_close() {
                 #[cfg(windows)]
                 crate::resident::hide_window(window_hwnd(window));
@@ -669,14 +675,16 @@ impl Shell {
                     .await;
                 let req = crate::resident::take_request();
                 let alive = this
-                    .update_in(cx, |_this, window, cx| match req {
+                    .update_in(cx, |this, window, cx| match req {
                         Some(crate::resident::Request::Show) => {
                             #[cfg(windows)]
-                            crate::resident::show_window(_this.hwnd);
+                            crate::resident::show_window(this.hwnd);
                             window.activate_window();
                             cx.notify();
                         }
                         Some(crate::resident::Request::Quit) => {
+                            this.release_exclusive_device(true);
+                            this.hub.close_exclusive();
                             crate::resident::remove_tray();
                             cx.quit();
                         }
@@ -795,7 +803,11 @@ impl Shell {
         if scan_succeeded {
             if let Some(id) = self.startup_device.take() {
                 if self.route == Route::Home
-                    && self.hub.devices.iter().any(|d| d.id == id && d.supported)
+                    && self
+                        .hub
+                        .devices
+                        .iter()
+                        .any(|d| d.id == id && d.supported && !d.exclusive_config)
                 {
                     self.open_device(id);
                 }
@@ -932,12 +944,34 @@ impl Shell {
         }
     }
 
+    fn release_exclusive_device(&mut self, reset_route: bool) {
+        if let Route::Device(id) = &self.route {
+            let is_excl = self
+                .hub
+                .session(id)
+                .is_some_and(|s| s.info.exclusive_config)
+                || self
+                    .hub
+                    .devices
+                    .iter()
+                    .any(|d| d.id == *id && d.exclusive_config);
+            if is_excl {
+                let id = id.clone();
+                self.hub.close(&id);
+                if reset_route {
+                    self.route = Route::Home;
+                }
+            }
+        }
+    }
+
     pub fn go(&mut self, r: Route, cx: &mut Context<Self>) {
         self.startup_device = None;
         if self.route != r {
             self.popup = None;
             self.recording = None;
             self.stop_device_preview();
+            self.release_exclusive_device(false);
             self.route = r;
             self.scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
@@ -947,9 +981,19 @@ impl Shell {
     pub fn open_device(&mut self, id: DeviceId) {
         self.startup_device = None;
         self.stop_device_preview();
+        if self.route != Route::Device(id.clone()) {
+            self.release_exclusive_device(false);
+        }
         self.hub.open(&id, true);
-        self.prefs.last_device = Some(id.0.clone());
-        self.prefs.save();
+        if !self
+            .hub
+            .devices
+            .iter()
+            .any(|d| d.id == id && d.exclusive_config)
+        {
+            self.prefs.last_device = Some(id.0.clone());
+            self.prefs.save();
+        }
         self.dpi_sel = 0;
         self.dpi_sel_touch = false;
         self.peq_sel = 0;

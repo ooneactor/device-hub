@@ -361,6 +361,26 @@ impl Hub {
         self.sessions.get_mut(id)
     }
 
+    /// セッションを閉じてワーカーを終了し、バックエンドのキャッシュも解放する。
+    pub fn close(&mut self, id: &DeviceId) {
+        if self.sessions.remove(id).is_some() {
+            self.backend.invalidate(id);
+        }
+    }
+
+    /// `exclusive_config` な全セッションを閉じる (ウィンドウ収納・終了時)。
+    pub fn close_exclusive(&mut self) {
+        let ids: Vec<DeviceId> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.info.exclusive_config)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.close(&id);
+        }
+    }
+
     /// セッションを開く (既に開いていれば何もしない)。
     /// `notify` = ユーザーが画面を見ている (読み込み完了をトーストで知らせる)。
     pub fn open(&mut self, id: &DeviceId, notify: bool) {
@@ -688,10 +708,12 @@ impl Hub {
                 self.devices = list;
                 // バッテリー/通知を得るため、対応デバイスのセッションを裏で開いておく
                 // (画面は開かない。open() は既開なら何もしない)。
+                // ただし exclusive_config (設定時のみ専用モードへ切り替わる機種) は
+                // ユーザーが明示的に開くまで裏で開かない。
                 let ids: Vec<DeviceId> = self
                     .devices
                     .iter()
-                    .filter(|d| d.supported)
+                    .filter(|d| d.supported && !d.exclusive_config)
                     .map(|d| d.id.clone())
                     .collect();
                 for id in ids {
@@ -709,10 +731,13 @@ impl Hub {
                 if let Some(s) = self.sessions.get_mut(&id) {
                     if let Some(d) = self.devices.iter_mut().find(|d| d.id == id) {
                         d.asleep = info.asleep;
-                        // ドングル内側機種の確定で name/model が変わりうる
-                        // (EID 検出 — mousefit8::maybe_detect)。
+                        // ドングル内側機種の確定 (EID) やモード切替 (100A→1004) で
+                        // name/model/pid/transport が変わりうる。
                         d.name = info.name.clone();
                         d.model = info.model.clone();
+                        d.pid = info.pid;
+                        d.transport = info.transport;
+                        d.driver = info.driver;
                         if info.battery.is_some() {
                             d.battery = info.battery;
                         }
@@ -1076,6 +1101,25 @@ fn worker(
     rx: mpsc::Receiver<Job>,
     out: UnboundedSender<Msg>,
 ) {
+    struct ExclusiveCleanup<'a> {
+        backend: &'a Arc<dyn HubBackend>,
+        id: &'a DeviceId,
+        exclusive: bool,
+    }
+    impl Drop for ExclusiveCleanup<'_> {
+        fn drop(&mut self) {
+            if self.exclusive {
+                self.backend.invalidate(self.id);
+            }
+        }
+    }
+    // Declared before `driver` so `driver` drops first and `ExclusiveCleanup`
+    // then removes the backend cache reference on any worker exit path.
+    let mut cleanup = ExclusiveCleanup {
+        backend: &backend,
+        id: &id,
+        exclusive: false,
+    };
     let mut driver: Option<Arc<dyn DeviceDriver>> = None;
     let mut vidpid: Option<(u16, u16)> = None;
     let mut travel = false;
@@ -1114,6 +1158,7 @@ fn worker(
                     Ok(d) => {
                         let info = d.info();
                         let caps = d.caps();
+                        cleanup.exclusive = info.exclusive_config;
                         vidpid = Some((info.vid, info.pid));
                         driver = Some(d);
                         send(Msg::Opened {
@@ -2151,5 +2196,43 @@ mod worker_queue_tests {
             off_changes.last(),
             Some(Change::Setting { id, value: SettingValue::Bool(false) }) if id == devhub_core::eolia::SET_POWER
         ));
+    }
+
+    #[test]
+    fn exclusive_config_device_is_not_auto_opened_on_scan_and_releases_on_close() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let backend = Arc::new(devhub_core::demo::DemoHub::new());
+        let mut store = Hub::new(backend, tx);
+        let excl_id = DeviceId("test:exclusive".into());
+        let excl = DeviceInfo {
+            id: excl_id.clone(),
+            kind: DeviceKind::Gamepad,
+            name: "Exclusive Pad".into(),
+            vendor: "Test".into(),
+            model: "pad".into(),
+            vid: 0x3537,
+            pid: 0x100A,
+            transport: Transport::Unknown,
+            firmware: None,
+            dongle_firmware: None,
+            serial: None,
+            driver: DriverKind::Gamesir,
+            battery: None,
+            supported: true,
+            asleep: false,
+            board_id: None,
+            exclusive_config: true,
+        };
+        store.handle(Msg::Scanned {
+            gen: store.scan_gen,
+            res: Ok(vec![excl]),
+        });
+        // Scan must NOT auto-open exclusive_config devices in the background.
+        assert!(store.session(&excl_id).is_none());
+        // Explicit open starts the session, and close_exclusive drops it.
+        store.open(&excl_id, true);
+        assert!(store.session(&excl_id).is_some());
+        store.close_exclusive();
+        assert!(store.session(&excl_id).is_none());
     }
 }
